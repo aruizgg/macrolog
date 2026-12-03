@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BarChart3, BookOpen, Plus, ScanBarcode, Settings, UtensilsCrossed } from 'lucide-react';
+import { BarChart3, BookOpen, Plus, Settings, UtensilsCrossed } from 'lucide-react';
 import { MealEntry, MealSlot, RecipeItem } from './types';
 import { AppProvider, useApp } from './context/AppContext';
 import { SyncBadge } from './components/SyncBadge';
@@ -10,6 +10,13 @@ import { SettingsView } from './components/SettingsView';
 import { AddMealSheet, AddMealSheetMode } from './components/AddMealSheet';
 
 type TabId = 'today' | 'foods' | 'progress' | 'settings';
+
+const TAB_TITLES: Record<TabId, string> = {
+  today: 'MacroLog',
+  foods: 'Biblioteca',
+  progress: 'Progreso',
+  settings: 'Ajustes',
+};
 
 const AppShell: React.FC = () => {
   const { setSelectedDate } = useApp();
@@ -28,7 +35,7 @@ const AppShell: React.FC = () => {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 2600);
+    const t = window.setTimeout(() => setToast(null), 2400);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -44,7 +51,7 @@ const AppShell: React.FC = () => {
     setEditingMeal(null);
     setSheetSlot(undefined);
     setSheetRecipe(recipe);
-    setSheetMode('recipes');
+    setSheetMode('search');
     setSheetOpen(true);
   };
 
@@ -62,32 +69,17 @@ const AppShell: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-lg flex-col bg-slate-950 text-slate-100">
-      {/* Sticky Mobile Header */}
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-800/80 bg-slate-950/90 px-4 pb-3 safe-top backdrop-blur-md">
-        <div className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-teal-500 text-slate-950 font-black text-sm shadow-sm">
-            M
-          </div>
-          <span className="text-base font-extrabold tracking-tight text-white">MacroLog</span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => openQuickAdd(undefined, 'scanner')}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-900 text-slate-300 ring-1 ring-slate-800 active:scale-95"
-            aria-label="Escanear código de barras"
-            title="Escanear código de barras"
-          >
-            <ScanBarcode className="h-4 w-4 text-emerald-400" />
-          </button>
-          <SyncBadge onOpenSettings={() => setTab('settings')} />
-        </div>
+    <div className="mx-auto flex min-h-dvh max-w-lg flex-col bg-zinc-950 text-zinc-100">
+      {/* Minimal Header */}
+      <header className="sticky top-0 z-30 flex items-center justify-between bg-zinc-950/90 px-5 pb-3 safe-top backdrop-blur-md">
+        <span className="text-base font-semibold tracking-tight text-white">
+          {TAB_TITLES[tab]}
+        </span>
+        <SyncBadge onOpenSettings={() => setTab('settings')} />
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 px-4 pt-4 pb-nav">
+      <main className="flex-1 px-5 pt-2 pb-nav">
         {tab === 'today' && (
           <TodayView
             onAddForSlot={(slot) => openQuickAdd(slot, 'search')}
@@ -100,77 +92,54 @@ const AppShell: React.FC = () => {
         {tab === 'settings' && <SettingsView onToast={showToast} />}
       </main>
 
+      {/* Subtle Floating Add Button on Today tab */}
+      {tab === 'today' && (
+        <button
+          type="button"
+          onClick={() => openQuickAdd(undefined, 'search')}
+          className="fixed bottom-20 right-5 z-30 flex h-13 w-13 items-center justify-center rounded-full bg-white text-zinc-950 shadow-lg shadow-black/40 active:scale-95 transition sm:right-[max(1.25rem,calc(50%-15rem))]"
+          aria-label="Añadir comida"
+        >
+          <Plus className="h-6 w-6 stroke-[2.5]" />
+        </button>
+      )}
+
       {/* Toast Notification */}
       {toast && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-24 z-50 flex justify-center px-4">
-          <div className="rounded-full bg-slate-800/95 px-4 py-2 text-xs font-semibold text-white shadow-xl ring-1 ring-emerald-500/40 backdrop-blur">
+        <div className="pointer-events-none fixed inset-x-0 bottom-24 z-50 flex justify-center px-5">
+          <div className="rounded-full bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-100 shadow-lg">
             {toast}
           </div>
         </div>
       )}
 
-      {/* Bottom Navigation Bar */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/80 bg-slate-950/95 backdrop-blur-md">
-        <div className="mx-auto grid max-w-lg grid-cols-5 items-center px-2 pt-2 safe-bottom">
-          <button
-            type="button"
-            onClick={() => setTab('today')}
-            className={`flex flex-col items-center gap-1 py-1 text-[11px] font-medium transition ${
-              tab === 'today' ? 'text-emerald-400' : 'text-slate-500'
-            }`}
-          >
-            <UtensilsCrossed className="h-5 w-5" />
-            <span>Diario</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('foods')}
-            className={`flex flex-col items-center gap-1 py-1 text-[11px] font-medium transition ${
-              tab === 'foods' ? 'text-emerald-400' : 'text-slate-500'
-            }`}
-          >
-            <BookOpen className="h-5 w-5" />
-            <span>Alimentos</span>
-          </button>
-
-          {/* Floating Center Add Button */}
-          <div className="flex justify-center">
+      {/* Clean 4-Tab Bottom Bar */}
+      <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-900 bg-zinc-950/95 backdrop-blur-md">
+        <div className="mx-auto grid max-w-lg grid-cols-4 px-2 pt-2 safe-bottom">
+          {(
+            [
+              { id: 'today', label: 'Hoy', icon: UtensilsCrossed },
+              { id: 'foods', label: 'Biblioteca', icon: BookOpen },
+              { id: 'progress', label: 'Progreso', icon: BarChart3 },
+              { id: 'settings', label: 'Ajustes', icon: Settings },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => (
             <button
+              key={id}
               type="button"
-              onClick={() => openQuickAdd(undefined, 'search')}
-              className="-mt-6 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30 ring-4 ring-slate-950 active:scale-95 transition"
-              aria-label="Añadir comida"
+              onClick={() => setTab(id)}
+              className={`flex flex-col items-center gap-1 py-1 text-[11px] font-medium transition ${
+                tab === id ? 'text-white' : 'text-zinc-500'
+              }`}
             >
-              <Plus className="h-7 w-7 stroke-[2.75]" />
+              <Icon className="h-[19px] w-[19px]" />
+              <span>{label}</span>
             </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setTab('progress')}
-            className={`flex flex-col items-center gap-1 py-1 text-[11px] font-medium transition ${
-              tab === 'progress' ? 'text-emerald-400' : 'text-slate-500'
-            }`}
-          >
-            <BarChart3 className="h-5 w-5" />
-            <span>Progreso</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTab('settings')}
-            className={`flex flex-col items-center gap-1 py-1 text-[11px] font-medium transition ${
-              tab === 'settings' ? 'text-emerald-400' : 'text-slate-500'
-            }`}
-          >
-            <Settings className="h-5 w-5" />
-            <span>Ajustes</span>
-          </button>
+          ))}
         </div>
       </nav>
 
-      {/* Add / Edit Meal Bottom Sheet */}
+      {/* Unified Add / Edit Meal Sheet */}
       <AddMealSheet
         open={sheetOpen}
         onClose={() => {

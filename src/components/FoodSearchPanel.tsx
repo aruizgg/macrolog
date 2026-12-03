@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Globe, Loader2, Search, Sparkles, Star, X } from 'lucide-react';
-import { FoodItem, FoodUnit } from '../types';
+import { Loader2, ScanBarcode, Search, X } from 'lucide-react';
+import { FoodItem, FoodUnit, RecipeItem } from '../types';
 import { fmtKcal, fmtNum } from '../lib/csv';
 import { normalizeSearchText, searchGenericFoods } from '../lib/genericFoods';
 import { searchProductsByName } from '../lib/openFoodFacts';
@@ -22,7 +22,11 @@ export interface UnifiedFoodMatch {
 
 interface FoodSearchPanelProps {
   foods: FoodItem[];
+  recipes?: RecipeItem[];
   onSelect: (match: UnifiedFoodMatch) => void;
+  onSelectRecipe?: (recipe: RecipeItem) => void;
+  onOpenScanner?: () => void;
+  onOpenManual?: () => void;
   placeholder?: string;
   autoFocus?: boolean;
   includeFavorites?: boolean;
@@ -31,8 +35,12 @@ interface FoodSearchPanelProps {
 
 export const FoodSearchPanel: React.FC<FoodSearchPanelProps> = ({
   foods,
+  recipes,
   onSelect,
-  placeholder = 'Buscar alimento (ej. pollo, yogur, avena...)',
+  onSelectRecipe,
+  onOpenScanner,
+  onOpenManual,
+  placeholder = 'Buscar alimento o comida...',
   autoFocus = false,
   includeFavorites = true,
   compact = false,
@@ -45,6 +53,17 @@ export const FoodSearchPanel: React.FC<FoodSearchPanelProps> = ({
   const abortRef = useRef<AbortController | null>(null);
 
   const normQuery = useMemo(() => normalizeSearchText(query), [query]);
+
+  // 0. Saved composite meals
+  const recipeMatches = useMemo<RecipeItem[]>(() => {
+    if (!recipes || !onSelectRecipe) return [];
+    const tokens = normQuery ? normQuery.split(' ').filter(Boolean) : [];
+    if (tokens.length === 0) return recipes;
+    return recipes.filter((r) => {
+      const hay = `${normalizeSearchText(r.name)} ${r.items.map((i) => normalizeSearchText(i.name)).join(' ')}`;
+      return tokens.every((t) => hay.includes(t));
+    });
+  }, [recipes, onSelectRecipe, normQuery]);
 
   // 1. Instant favorites search (accent-insensitive)
   const favoriteMatches = useMemo<UnifiedFoodMatch[]>(() => {
@@ -75,7 +94,7 @@ export const FoodSearchPanel: React.FC<FoodSearchPanelProps> = ({
   const genericMatches = useMemo<UnifiedFoodMatch[]>(() => {
     if (!normQuery) return [];
     const favNames = new Set(favoriteMatches.map((f) => normalizeSearchText(f.name)));
-    return searchGenericFoods(query, compact ? 8 : 14)
+    return searchGenericFoods(query, compact ? 8 : 12)
       .filter((g) => !favNames.has(normalizeSearchText(g.name)))
       .map((g) => ({
         source: 'generic',
@@ -90,7 +109,7 @@ export const FoodSearchPanel: React.FC<FoodSearchPanelProps> = ({
       }));
   }, [query, normQuery, favoriteMatches, compact]);
 
-  // 3. Debounced Open Food Facts search (only when query >= 3 chars and online)
+  // 3. Debounced Open Food Facts search
   const runOffSearch = async (term: string) => {
     const clean = term.trim();
     if (clean.length < 2) return;
@@ -122,7 +141,7 @@ export const FoodSearchPanel: React.FC<FoodSearchPanelProps> = ({
       );
     } catch (err) {
       if (controller.signal.aborted) return;
-      setOffError(err instanceof Error ? err.message : 'No se pudo consultar Open Food Facts');
+      setOffError(err instanceof Error ? err.message : 'Error consultando Open Food Facts');
     } finally {
       if (!controller.signal.aborted) {
         setOffLoading(false);
@@ -161,33 +180,21 @@ export const FoodSearchPanel: React.FC<FoodSearchPanelProps> = ({
       key={`${m.source}-${m.foodId || m.barcode || m.name}-${idx}`}
       type="button"
       onClick={() => onSelect(m)}
-      className={`flex w-full items-center justify-between gap-2.5 rounded-2xl bg-slate-950/90 text-left ring-1 ring-slate-800 hover:ring-emerald-500/50 active:scale-[0.99] transition ${
-        compact ? 'px-3 py-2' : 'px-3.5 py-2.5'
+      className={`flex w-full items-center justify-between gap-3 rounded-xl text-left hover:bg-zinc-800/70 active:bg-zinc-800 transition ${
+        compact ? 'px-2.5 py-2' : 'px-2.5 py-2.5'
       }`}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
-        {m.imageUrl && (
-          <img
-            src={m.imageUrl}
-            alt=""
-            className="h-9 w-9 shrink-0 rounded-lg object-cover bg-slate-800"
-          />
-        )}
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <p className={`truncate font-semibold text-white ${compact ? 'text-xs' : 'text-sm'}`}>
-              {m.name}
-            </p>
-          </div>
-          <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
-            {fmtNum(m.ref)}
-            {m.unit} · P {fmtNum(m.p)}g · C {fmtNum(m.c)}g · G {fmtNum(m.f)}g
-          </p>
-        </div>
+      <div className="min-w-0 flex-1">
+        <p className={`truncate text-zinc-100 ${compact ? 'text-xs font-medium' : 'text-sm'}`}>
+          {m.name}
+        </p>
+        <p className="mt-0.5 text-[11px] text-zinc-500 tabular-nums">
+          {fmtNum(m.ref)}
+          {m.unit} · P {fmtNum(m.p)} · C {fmtNum(m.c)} · G {fmtNum(m.f)}
+        </p>
       </div>
-
-      <span className="shrink-0 rounded-lg bg-slate-800 px-2 py-1 text-xs font-bold text-emerald-400 tabular-nums">
-        {fmtKcal(m.kcal)} kcal
+      <span className="shrink-0 text-xs font-medium text-zinc-300 tabular-nums">
+        {fmtKcal(m.kcal)}
       </span>
     </button>
   );
@@ -196,118 +203,151 @@ export const FoodSearchPanel: React.FC<FoodSearchPanelProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Search Bar */}
-      <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-        <input
-          type="text"
-          autoFocus={autoFocus}
-          placeholder={placeholder}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && query.trim().length >= 2) {
-              e.preventDefault();
-              void runOffSearch(query);
-            }
-          }}
-          className={`w-full rounded-xl bg-slate-950 pl-9 pr-9 text-white placeholder-slate-500 ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500 ${
-            compact ? 'py-2 text-xs' : 'py-2.5 text-sm'
-          }`}
-        />
-        {query && (
+      {/* Unified Search Input with Inline Barcode Button */}
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+          <input
+            type="text"
+            autoFocus={autoFocus}
+            placeholder={placeholder}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && query.trim().length >= 2) {
+                e.preventDefault();
+                void runOffSearch(query);
+              }
+            }}
+            className={`w-full rounded-xl bg-zinc-950 pl-9 text-white placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-zinc-700 ${
+              query ? 'pr-8' : 'pr-3'
+            } ${compact ? 'py-2 text-xs' : 'py-2.5 text-sm'}`}
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+              aria-label="Limpiar búsqueda"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {onOpenScanner && (
           <button
             type="button"
-            onClick={() => setQuery('')}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:text-white"
-            aria-label="Limpiar búsqueda"
+            onClick={onOpenScanner}
+            className={`flex shrink-0 items-center justify-center rounded-xl bg-zinc-950 text-zinc-300 hover:text-white active:scale-95 transition ${
+              compact ? 'h-8 w-8' : 'h-10 w-10'
+            }`}
+            title="Escanear código de barras"
+            aria-label="Escanear código de barras"
           >
-            <X className="h-4 w-4" />
+            <ScanBarcode className="h-4 w-4" />
           </button>
         )}
       </div>
 
-      {/* Results Container */}
-      <div className={`space-y-3 overflow-y-auto ${listMaxHeight}`}>
+      {/* Results */}
+      <div className={`space-y-4 overflow-y-auto ${listMaxHeight}`}>
+        {/* 0. Saved Composite Meals */}
+        {recipeMatches.length > 0 && onSelectRecipe && (
+          <div className="space-y-1">
+            <p className="px-2.5 text-[11px] font-medium text-zinc-500">Comidas guardadas</p>
+            <div>
+              {recipeMatches.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => onSelectRecipe(r)}
+                  className="flex w-full items-center justify-between gap-3 rounded-xl px-2.5 py-2.5 text-left hover:bg-zinc-800/70 active:bg-zinc-800 transition"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm text-zinc-100">{r.name}</p>
+                    <p className="mt-0.5 truncate text-[11px] text-zinc-500">
+                      {r.items.map((it) => it.name).join(', ')}
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-xs font-medium text-emerald-400 tabular-nums">
+                    {fmtKcal(r.kcal)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* 1. Favorites */}
         {favoriteMatches.length > 0 && (
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-amber-300/90">
-              <Star className="h-3 w-3" />
-              <span>Tus favoritos ({favoriteMatches.length})</span>
-            </div>
-            <div className="space-y-1.5">{favoriteMatches.map(renderMatchRow)}</div>
+          <div className="space-y-1">
+            <p className="px-2.5 text-[11px] font-medium text-zinc-500">Favoritos</p>
+            <div>{favoriteMatches.map(renderMatchRow)}</div>
           </div>
         )}
 
         {/* 2. Offline Spanish Basic Foods */}
         {genericMatches.length > 0 && (
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-emerald-400/90">
-              <Sparkles className="h-3 w-3" />
-              <span>Alimentos básicos ({genericMatches.length})</span>
-            </div>
-            <div className="space-y-1.5">{genericMatches.map(renderMatchRow)}</div>
+          <div className="space-y-1">
+            <p className="px-2.5 text-[11px] font-medium text-zinc-500">Básicos</p>
+            <div>{genericMatches.map(renderMatchRow)}</div>
           </div>
         )}
 
-        {/* 3. Open Food Facts Supermarket Results */}
+        {/* 3. Open Food Facts */}
         {query.trim().length >= 2 && (
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between px-1">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-sky-400/90">
-                <Globe className="h-3 w-3" />
-                <span>Supermercado · Open Food Facts</span>
-              </div>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between px-2.5">
+              <p className="text-[11px] font-medium text-zinc-500">Supermercado</p>
               {!offLoading && offSearchedQuery !== query.trim() && (
                 <button
                   type="button"
                   onClick={() => void runOffSearch(query)}
-                  className="text-[11px] font-semibold text-sky-400 hover:underline"
+                  className="text-[11px] text-emerald-400 hover:underline"
                 >
-                  Buscar ahora
+                  Buscar
                 </button>
               )}
             </div>
 
             {offLoading && (
-              <div className="flex items-center justify-center gap-2 rounded-2xl bg-slate-950/60 py-3.5 text-xs text-slate-400 ring-1 ring-slate-800/80">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-                <span>Buscando marcas en Open Food Facts...</span>
+              <div className="flex items-center gap-2 px-2.5 py-3 text-xs text-zinc-500">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Buscando...</span>
               </div>
             )}
 
-            {offError && (
-              <p className="rounded-xl bg-rose-500/10 px-3 py-2 text-xs text-rose-300 ring-1 ring-rose-500/20">
-                {offError}
-              </p>
-            )}
+            {offError && <p className="px-2.5 text-xs text-rose-400">{offError}</p>}
 
-            {!offLoading && offMatches.length > 0 && (
-              <div className="space-y-1.5">{offMatches.map(renderMatchRow)}</div>
-            )}
+            {!offLoading && offMatches.length > 0 && <div>{offMatches.map(renderMatchRow)}</div>}
 
             {!offLoading &&
               !offError &&
               offSearchedQuery === query.trim() &&
               offMatches.length === 0 && (
-                <p className="rounded-xl bg-slate-950/50 px-3 py-2.5 text-center text-xs text-slate-500">
-                  Sin productos de marca en Open Food Facts para «{query.trim()}».
-                </p>
+                <p className="px-2.5 py-2 text-xs text-zinc-500">Sin resultados de marca.</p>
               )}
           </div>
         )}
 
-        {/* Empty state when nothing typed and no favorites */}
-        {!query && favoriteMatches.length === 0 && (
-          <div className="rounded-2xl bg-slate-950/60 p-5 text-center ring-1 ring-slate-800/80">
-            <p className="text-xs font-medium text-slate-300">
-              Escribe el nombre de cualquier alimento
-            </p>
-            <p className="mt-1 text-[11px] text-slate-500">
-              Busca al instante entre más de 160 alimentos básicos (pollo, arroz, huevo, plátano...)
-              y productos de supermercado en Open Food Facts.
-            </p>
+        {/* Quiet hint when empty */}
+        {!query && favoriteMatches.length === 0 && recipeMatches.length === 0 && (
+          <p className="px-2.5 py-6 text-center text-xs text-zinc-500">
+            Escribe el nombre de cualquier alimento o escanea un código de barras.
+          </p>
+        )}
+
+        {/* Discrete Manual Entry Footer Link */}
+        {onOpenManual && (
+          <div className="pt-1 text-center">
+            <button
+              type="button"
+              onClick={onOpenManual}
+              className="text-xs text-zinc-400 hover:text-white transition"
+            >
+              ¿No está? Añadir manualmente
+            </button>
           </div>
         )}
       </div>

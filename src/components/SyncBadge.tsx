@@ -1,5 +1,5 @@
 import React from 'react';
-import { Cloud, CloudOff, Check, RefreshCw, AlertCircle, Clock } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { hasDirtyChanges } from '../lib/storage';
 
@@ -22,67 +22,40 @@ export const SyncBadge: React.FC<SyncBadgeProps> = ({ onOpenSettings }) => {
     }
   };
 
-  if (!isConfigured) {
-    return (
-      <button
-        type="button"
-        onClick={handleClick}
-        className="flex items-center gap-1.5 rounded-full bg-slate-800/90 px-2.5 py-1 text-xs font-medium text-slate-300 ring-1 ring-slate-700 active:scale-95 transition"
-        title="Modo local — toca para conectar GitHub"
-      >
-        <CloudOff className="h-3.5 w-3.5 text-slate-400" />
-        <span>Local</span>
-      </button>
-    );
-  }
-
   if (syncStatus === 'syncing') {
     return (
-      <span className="flex items-center gap-1.5 rounded-full bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-300 ring-1 ring-sky-500/30">
-        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-        <span>Sync...</span>
+      <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
+        <RefreshCw className="h-3 w-3 animate-spin" />
+        <span>Sync</span>
       </span>
     );
   }
 
-  if (syncStatus === 'error') {
-    return (
-      <button
-        type="button"
-        onClick={handleClick}
-        className="flex items-center gap-1.5 rounded-full bg-rose-500/15 px-2.5 py-1 text-xs font-medium text-rose-300 ring-1 ring-rose-500/30 active:scale-95 transition"
-        title="Error al sincronizar — toca para reintentar"
-      >
-        <AlertCircle className="h-3.5 w-3.5" />
-        <span>Reintentar</span>
-      </button>
-    );
-  }
+  const dotClass = !isConfigured
+    ? 'bg-zinc-600'
+    : syncStatus === 'error'
+    ? 'bg-rose-400'
+    : syncStatus === 'pending' || hasDirtyChanges(dirty)
+    ? 'bg-amber-400'
+    : 'bg-emerald-400';
 
-  if (syncStatus === 'pending' || hasDirtyChanges(dirty)) {
-    return (
-      <button
-        type="button"
-        onClick={handleClick}
-        className="flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-300 ring-1 ring-amber-500/30 active:scale-95 transition"
-        title="Cambios pendientes — toca para subir ahora"
-      >
-        <Clock className="h-3.5 w-3.5" />
-        <span>Pendiente</span>
-      </button>
-    );
-  }
+  const label = !isConfigured
+    ? 'Local'
+    : syncStatus === 'error'
+    ? 'Error sync'
+    : syncStatus === 'pending' || hasDirtyChanges(dirty)
+    ? 'Pendiente'
+    : 'Sincronizado';
 
   return (
     <button
       type="button"
       onClick={handleClick}
-      className="flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 active:scale-95 transition"
-      title="Sincronizado con GitHub — toca para actualizar"
+      className="inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 active:opacity-70 transition"
+      title={isConfigured ? 'Toca para sincronizar' : 'Conectar GitHub en Ajustes'}
     >
-      <Cloud className="h-3.5 w-3.5" />
-      <Check className="h-3 w-3 -ml-1" />
-      <span>GitHub</span>
+      <span className={`h-2 w-2 rounded-full ${dotClass}`} />
+      <span>{label}</span>
     </button>
   );
 };

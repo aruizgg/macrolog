@@ -20,8 +20,8 @@ export default defineConfig(({ mode }) => {
           short_name: 'MacroLog',
           description:
             'Registra tus comidas y macros desde el móvil con sincronización en CSV a tu repo privado de GitHub.',
-          theme_color: '#0f172a',
-          background_color: '#0f172a',
+          theme_color: '#09090b',
+          background_color: '#09090b',
           display: 'standalone',
           orientation: 'portrait',
           scope: base,

@@ -1,20 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import {
-  CheckCircle2,
-  Copy,
-  Download,
-  Eye,
-  EyeOff,
-  FileSpreadsheet,
-  Github,
-  HelpCircle,
-  Loader2,
-  RefreshCw,
-  Sparkles,
-  Target,
-  Trash2,
-  UploadCloud,
-} from 'lucide-react';
+import { ChevronDown, ChevronUp, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   estimateTokens,
@@ -28,7 +13,6 @@ import {
   serializeRecipesCsv,
 } from '../lib/csv';
 import { getMonthKey, getTodayISO } from '../lib/date';
-import { hasDirtyChanges } from '../lib/storage';
 
 interface SettingsViewProps {
   onToast: (msg: string) => void;
@@ -43,7 +27,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onToast }) => {
     syncStatus,
     syncError,
     lastSyncedAt,
-    dirty,
     daily,
     foods,
     recipes,
@@ -53,32 +36,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onToast }) => {
     getGoalFor,
     updateConfig,
     saveGoal,
-    deleteGoal,
     syncNow,
     pullAllFromGitHub,
     initializeGitHubRepo,
   } = useApp();
 
-  // GitHub form state
+  // Goals state
+  const activeGoal = getGoalFor(getTodayISO());
+  const [goalKcal, setGoalKcal] = useState(String(activeGoal.kcal));
+  const [goalP, setGoalP] = useState(String(activeGoal.p));
+  const [goalC, setGoalC] = useState(String(activeGoal.c));
+  const [goalF, setGoalF] = useState(String(activeGoal.f));
+
+  // GitHub state
+  const [ghExpanded, setGhExpanded] = useState(!isConfigured);
   const [owner, setOwner] = useState(config.owner);
   const [repo, setRepo] = useState(config.repo);
   const [branch, setBranch] = useState(config.branch || 'main');
   const [basePath, setBasePath] = useState(config.basePath || 'data');
   const [token, setToken] = useState(config.token);
   const [showToken, setShowToken] = useState(false);
-  const [showHelp, setShowHelp] = useState(!isConfigured);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
-  // Goals form state
-  const activeGoal = getGoalFor(getTodayISO());
-  const [goalFrom, setGoalFrom] = useState(getTodayISO());
-  const [goalKcal, setGoalKcal] = useState(String(activeGoal.kcal));
-  const [goalP, setGoalP] = useState(String(activeGoal.p));
-  const [goalC, setGoalC] = useState(String(activeGoal.c));
-  const [goalF, setGoalF] = useState(String(activeGoal.f));
-
-  // CSV preview tab
+  // CSV inspector (collapsed by default to keep Settings clean)
+  const [csvExpanded, setCsvExpanded] = useState(false);
   const [csvTab, setCsvTab] = useState<CsvPreviewTab>('daily');
   const currentMonthKey = getMonthKey(selectedDate);
 
@@ -105,6 +87,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onToast }) => {
     };
   }, [daily, mealsByMonth, currentMonthKey, foods, recipes, goals]);
 
+  const handleSaveGoal = (e: React.FormEvent) => {
+    e.preventDefault();
+    const pVal = round1(Number(goalP) || 0);
+    const cVal = round1(Number(goalC) || 0);
+    const fVal = round1(Number(goalF) || 0);
+    const kcalVal = Math.round(Number(goalKcal) || pVal * 4 + cVal * 4 + fVal * 9);
+    saveGoal({
+      from: getTodayISO(),
+      kcal: kcalVal,
+      p: pVal,
+      c: cVal,
+      f: fVal,
+    });
+    onToast('Objetivos guardados');
+  };
+
   const handleConnectRepo = async (e: React.FormEvent) => {
     e.preventDefault();
     const nextCfg = {
@@ -120,23 +118,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onToast }) => {
     const res = await initializeGitHubRepo(nextCfg);
     setTesting(false);
     setTestResult(res);
-    onToast(res.ok ? 'Repo conectado y sincronizado' : 'Error conectando con GitHub');
-  };
-
-  const handleSaveGoal = (e: React.FormEvent) => {
-    e.preventDefault();
-    const pVal = round1(Number(goalP) || 0);
-    const cVal = round1(Number(goalC) || 0);
-    const fVal = round1(Number(goalF) || 0);
-    const kcalVal = Math.round(Number(goalKcal) || pVal * 4 + cVal * 4 + fVal * 9);
-    saveGoal({
-      from: goalFrom || getTodayISO(),
-      kcal: kcalVal,
-      p: pVal,
-      c: cVal,
-      f: fVal,
-    });
-    onToast('Objetivos guardados en goals.csv');
+    if (res.ok) {
+      setGhExpanded(false);
+      onToast('Conectado con GitHub');
+    }
   };
 
   const handleDownloadCsv = (filename: string, content: string) => {
@@ -150,408 +135,289 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onToast }) => {
   };
 
   const handleCopyAiPrompt = async () => {
-    const prompt = `Analiza mis datos nutricionales adjuntos (formato CSV optimizado):
+    const prompt = `Analiza mis datos nutricionales adjuntos (formato CSV):
 - daily.csv: totales diarios (date,kcal,p,c,f,n)
 - ${currentMonthKey}.csv: detalle de comidas del mes (meal: B=Desayuno, L=Comida, D=Cena, S=Snack)
-- goals.csv: mis objetivos diarios vigentes desde cada fecha (from,kcal,p,c,f)
+- recipes.csv: comidas compuestas y sus ingredientes
+- goals.csv: objetivos diarios vigentes desde cada fecha
 
 Dame:
 1. Resumen de adherencia calórica y proteica.
-2. Patrones detectados (días/tomas con exceso o déficit).
-3. 3 ajustes prácticos y concretos para la próxima semana.`;
+2. Patrones detectados.
+3. 3 ajustes concretos para la próxima semana.`;
     try {
       await navigator.clipboard.writeText(prompt);
-      onToast('Prompt para IA copiado al portapapeles');
+      onToast('Prompt copiado');
     } catch {
-      onToast('No se pudo copiar automáticamente');
+      onToast('No se pudo copiar');
     }
   };
 
   const activePreview = csvPreviews[csvTab];
 
   return (
-    <div className="space-y-5">
-      {/* ---------- 1. GITHUB SYNC ---------- */}
-      <section className="rounded-3xl bg-slate-900/90 p-4 ring-1 ring-slate-800 space-y-4">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-slate-800 text-white">
-              <Github className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-white">Repo privado de datos (GitHub)</h2>
-              <p className="text-xs text-slate-400">
-                Guarda tus CSV directamente vía API de GitHub
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowHelp((v) => !v)}
-            className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-800 hover:text-emerald-400"
-            title="Cómo configurar el token"
-          >
-            <HelpCircle className="h-5 w-5" />
-          </button>
-        </div>
-
-        {showHelp && (
-          <div className="rounded-2xl bg-slate-950/90 p-3.5 text-xs text-slate-300 ring-1 ring-slate-800 space-y-2">
-            <p className="font-semibold text-emerald-400">Guía rápida (1 minuto):</p>
-            <ol className="list-decimal space-y-1 pl-4 text-slate-400">
-              <li>
-                Crea un repositorio <strong className="text-slate-200">privado</strong> en GitHub
-                (ej. <code className="text-slate-200">macrolog-data</code>) con README inicial.
-              </li>
-              <li>
-                Ve a <strong className="text-slate-200">GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens</strong>.
-              </li>
-              <li>
-                En <em>Repository access</em> elige <strong className="text-slate-200">Only select repositories</strong> y selecciona solo ese repo privado.
-              </li>
-              <li>
-                En <em>Repository permissions</em> activa <strong className="text-slate-200">Contents: Read and write</strong>.
-              </li>
-              <li>Pega el token aquí abajo. Se guarda únicamente en tu móvil (localStorage).</li>
-            </ol>
-          </div>
-        )}
-
-        <form onSubmit={handleConnectRepo} className="space-y-3">
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-400">Usuario GitHub</label>
-              <input
-                type="text"
-                required
-                placeholder="tu-usuario"
-                value={owner}
-                onChange={(e) => setOwner(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 px-3 py-2 text-sm text-white ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-400">Repo privado</label>
-              <input
-                type="text"
-                required
-                placeholder="macrolog-data"
-                value={repo}
-                onChange={(e) => setRepo(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 px-3 py-2 text-sm text-white ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-400">Rama</label>
-              <input
-                type="text"
-                placeholder="main"
-                value={branch}
-                onChange={(e) => setBranch(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 px-3 py-2 text-sm text-white ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-400">Carpeta CSV</label>
-              <input
-                type="text"
-                placeholder="data"
-                value={basePath}
-                onChange={(e) => setBasePath(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 px-3 py-2 text-sm text-white ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-400">
-              Fine-grained Personal Access Token (PAT)
-            </label>
-            <div className="relative">
-              <input
-                type={showToken ? 'text' : 'password'}
-                required
-                placeholder="github_pat_..."
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 py-2 pl-3 pr-10 text-sm font-mono text-white ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-              />
-              <button
-                type="button"
-                onClick={() => setShowToken((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
-                aria-label="Mostrar u ocultar token"
-              >
-                {showToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={testing}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3 text-sm font-bold text-slate-950 active:scale-[0.98] transition disabled:opacity-60"
-          >
-            {testing ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <CheckCircle2 className="h-4 w-4" />
-            )}
-            {testing ? 'Conectando...' : 'Guardar, probar e inicializar repo'}
-          </button>
-        </form>
-
-        {testResult && (
-          <p
-            className={`rounded-xl px-3 py-2 text-xs ring-1 ${
-              testResult.ok
-                ? 'bg-emerald-500/10 text-emerald-300 ring-emerald-500/25'
-                : 'bg-rose-500/10 text-rose-300 ring-rose-500/25'
-            }`}
-          >
-            {testResult.message}
-          </p>
-        )}
-
-        {syncError && !testResult && (
-          <p className="rounded-xl bg-rose-500/10 px-3 py-2 text-xs text-rose-300 ring-1 ring-rose-500/25">
-            {syncError}
-          </p>
-        )}
-
-        {isConfigured && (
-          <div className="space-y-2 border-t border-slate-800 pt-3">
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>
-                Última sincronización:{' '}
-                <strong className="text-slate-200">
-                  {lastSyncedAt
-                    ? new Date(lastSyncedAt).toLocaleTimeString('es-ES', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })
-                    : '—'}
-                </strong>
-              </span>
-              <span>
-                {hasDirtyChanges(dirty) ? 'Cambios sin subir' : 'Todo al día'}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={syncStatus === 'syncing'}
-                onClick={async () => {
-                  const ok = await syncNow();
-                  onToast(ok ? 'Cambios subidos a GitHub' : 'Sin cambios pendientes o error');
-                }}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 py-2.5 text-xs font-semibold text-white ring-1 ring-slate-700 active:scale-95"
-              >
-                <UploadCloud className="h-3.5 w-3.5 text-emerald-400" />
-                Subir (Push)
-              </button>
-              <button
-                type="button"
-                disabled={syncStatus === 'syncing'}
-                onClick={async () => {
-                  const ok = await pullAllFromGitHub();
-                  onToast(ok ? 'Datos actualizados desde GitHub' : 'Error al descargar');
-                }}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 py-2.5 text-xs font-semibold text-white ring-1 ring-slate-700 active:scale-95"
-              >
-                <RefreshCw className="h-3.5 w-3.5 text-sky-400" />
-                Descargar (Pull)
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* ---------- 2. DAILY GOALS (goals.csv) ---------- */}
-      <section className="rounded-3xl bg-slate-900/90 p-4 ring-1 ring-slate-800 space-y-3.5">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
-            <Target className="h-5 w-5" />
-          </div>
-          <div>
-            <h2 className="text-sm font-bold text-white">Objetivos diarios</h2>
-            <p className="text-xs text-slate-400">
-              Histórico en <code className="text-emerald-400">goals.csv</code> sin repetir en cada comida
-            </p>
-          </div>
-        </div>
+    <div className="divide-y divide-zinc-900">
+      {/* 1. DAILY GOALS */}
+      <section className="pb-6 space-y-3.5">
+        <h2 className="text-sm font-semibold text-white">Objetivos diarios</h2>
 
         <form onSubmit={handleSaveGoal} className="space-y-3">
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-4 gap-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-400">Vigente desde</label>
-              <input
-                type="date"
-                value={goalFrom}
-                onChange={(e) => setGoalFrom(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 px-3 py-2 text-sm text-white ring-1 ring-slate-800"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-emerald-300">Calorías (kcal)</label>
+              <label className="mb-1 block text-[11px] text-zinc-400">Kcal</label>
               <input
                 type="number"
                 inputMode="numeric"
                 value={goalKcal}
                 onChange={(e) => setGoalKcal(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 px-3 py-2 text-sm font-bold text-white ring-1 ring-slate-800"
+                className="w-full rounded-xl bg-zinc-900 px-2.5 py-2 text-sm font-medium text-white focus:outline-none focus:ring-1 focus:ring-zinc-700"
               />
             </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-sky-300">Prot (g)</label>
+              <label className="mb-1 block text-[11px] text-sky-400">Prot (g)</label>
               <input
                 type="number"
                 inputMode="decimal"
                 value={goalP}
                 onChange={(e) => setGoalP(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 px-3 py-2 text-sm text-white ring-1 ring-slate-800"
+                className="w-full rounded-xl bg-zinc-900 px-2.5 py-2 text-sm text-white focus:outline-none focus:ring-1 focus:ring-zinc-700"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-amber-300">Carbos (g)</label>
+              <label className="mb-1 block text-[11px] text-amber-400">Carb (g)</label>
               <input
                 type="number"
                 inputMode="decimal"
                 value={goalC}
                 onChange={(e) => setGoalC(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 px-3 py-2 text-sm text-white ring-1 ring-slate-800"
+                className="w-full rounded-xl bg-zinc-900 px-2.5 py-2 text-sm text-white focus:outline-none focus:ring-1 focus:ring-zinc-700"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-rose-300">Grasas (g)</label>
+              <label className="mb-1 block text-[11px] text-rose-400">Gras (g)</label>
               <input
                 type="number"
                 inputMode="decimal"
                 value={goalF}
                 onChange={(e) => setGoalF(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 px-3 py-2 text-sm text-white ring-1 ring-slate-800"
+                className="w-full rounded-xl bg-zinc-900 px-2.5 py-2 text-sm text-white focus:outline-none focus:ring-1 focus:ring-zinc-700"
               />
             </div>
           </div>
 
           <button
             type="submit"
-            className="w-full rounded-2xl bg-slate-800 py-2.5 text-xs font-bold text-emerald-400 ring-1 ring-emerald-500/30 active:scale-[0.98]"
+            className="w-full rounded-xl bg-zinc-900 py-2.5 text-xs font-medium text-white hover:bg-zinc-800 active:scale-[0.99] transition"
           >
-            Guardar objetivo
+            Actualizar objetivos ({fmtKcal(activeGoal.kcal)} · P {fmtNum(activeGoal.p)} · C{' '}
+            {fmtNum(activeGoal.c)} · G {fmtNum(activeGoal.f)})
           </button>
         </form>
+      </section>
 
-        {goals.length > 0 && (
-          <div className="space-y-1.5 border-t border-slate-800 pt-3">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Historial de objetivos
+      {/* 2. GITHUB SYNC */}
+      <section className="py-6 space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-white">Sincronización GitHub</h2>
+            <p className="mt-0.5 text-xs text-zinc-500">
+              {isConfigured
+                ? `${config.owner}/${config.repo}${
+                    lastSyncedAt
+                      ? ` · ${new Date(lastSyncedAt).toLocaleTimeString('es-ES', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}`
+                      : ''
+                  }`
+                : 'Sin conectar'}
             </p>
-            {[...goals]
-              .sort((a, b) => b.from.localeCompare(a.from))
-              .map((g) => (
-                <div
-                  key={g.from}
-                  className="flex items-center justify-between rounded-xl bg-slate-950/70 px-3 py-2 text-xs"
-                >
-                  <span className="font-mono text-slate-400">{g.from}</span>
-                  <span className="tabular-nums text-slate-200">
-                    <strong className="text-emerald-400">{fmtKcal(g.kcal)}</strong> · P{' '}
-                    {fmtNum(g.p)} · C {fmtNum(g.c)} · G {fmtNum(g.f)}
-                  </span>
-                  {goals.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => deleteGoal(g.from)}
-                      className="text-slate-500 hover:text-rose-400"
-                      aria-label="Eliminar objetivo"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-              ))}
           </div>
+          <button
+            type="button"
+            onClick={() => setGhExpanded((v) => !v)}
+            className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-white"
+          >
+            <span>{ghExpanded ? 'Ocultar' : 'Configurar'}</span>
+            {ghExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+
+        {isConfigured && !ghExpanded && (
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={syncStatus === 'syncing'}
+              onClick={async () => {
+                const ok = await syncNow();
+                onToast(ok ? 'Sincronizado' : 'Sin cambios pendientes');
+              }}
+              className="flex-1 rounded-xl bg-zinc-900 py-2.5 text-xs font-medium text-white hover:bg-zinc-800"
+            >
+              Subir cambios
+            </button>
+            <button
+              type="button"
+              disabled={syncStatus === 'syncing'}
+              onClick={async () => {
+                const ok = await pullAllFromGitHub();
+                onToast(ok ? 'Actualizado desde GitHub' : 'Error al actualizar');
+              }}
+              className="flex-1 rounded-xl bg-zinc-900 py-2.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+            >
+              Descargar
+            </button>
+          </div>
+        )}
+
+        {syncError && !testResult && <p className="text-xs text-rose-400">{syncError}</p>}
+
+        {ghExpanded && (
+          <form onSubmit={handleConnectRepo} className="space-y-3">
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                required
+                placeholder="Usuario (ej. aruizgg)"
+                value={owner}
+                onChange={(e) => setOwner(e.target.value)}
+                className="rounded-xl bg-zinc-900 px-3 py-2.5 text-xs text-white placeholder-zinc-500"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Repo privado"
+                value={repo}
+                onChange={(e) => setRepo(e.target.value)}
+                className="rounded-xl bg-zinc-900 px-3 py-2.5 text-xs text-white placeholder-zinc-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                placeholder="Rama (main)"
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+                className="rounded-xl bg-zinc-900 px-3 py-2.5 text-xs text-white placeholder-zinc-500"
+              />
+              <input
+                type="text"
+                placeholder="Carpeta (data)"
+                value={basePath}
+                onChange={(e) => setBasePath(e.target.value)}
+                className="rounded-xl bg-zinc-900 px-3 py-2.5 text-xs text-white placeholder-zinc-500"
+              />
+            </div>
+
+            <div className="relative">
+              <input
+                type={showToken ? 'text' : 'password'}
+                required
+                placeholder="Fine-grained token (Contents: Read & write)"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                className="w-full rounded-xl bg-zinc-900 py-2.5 pl-3 pr-9 text-xs font-mono text-white placeholder-zinc-500"
+              />
+              <button
+                type="button"
+                onClick={() => setShowToken((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500"
+                aria-label="Mostrar token"
+              >
+                {showToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+
+            <button
+              type="submit"
+              disabled={testing}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-2.5 text-xs font-semibold text-zinc-950 disabled:opacity-60"
+            >
+              {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {testing ? 'Conectando...' : 'Guardar y conectar'}
+            </button>
+
+            {testResult && (
+              <p className={`text-xs ${testResult.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {testResult.message}
+              </p>
+            )}
+          </form>
         )}
       </section>
 
-      {/* ---------- 3. AI-OPTIMIZED CSV INSPECTOR ---------- */}
-      <section className="rounded-3xl bg-slate-900/90 p-4 ring-1 ring-slate-800 space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <FileSpreadsheet className="h-5 w-5 text-emerald-400" />
-            <div>
-              <h2 className="text-sm font-bold text-white">Arquitectura CSV para IA</h2>
-              <p className="text-[11px] text-slate-400">
-                Particionado mensual + resumen diario (mínimo consumo de tokens)
-              </p>
+      {/* 3. CSV & AI EXPORT (COLLAPSED BY DEFAULT) */}
+      <section className="py-6 space-y-3">
+        <button
+          type="button"
+          onClick={() => setCsvExpanded((v) => !v)}
+          className="flex w-full items-center justify-between text-left"
+        >
+          <div>
+            <h2 className="text-sm font-semibold text-white">Datos CSV y análisis IA</h2>
+            <p className="mt-0.5 text-xs text-zinc-500">Vista previa, descarga y prompt IA</p>
+          </div>
+          {csvExpanded ? (
+            <ChevronUp className="h-4 w-4 text-zinc-500" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-zinc-500" />
+          )}
+        </button>
+
+        {csvExpanded && (
+          <div className="space-y-3 pt-1">
+            <div className="flex gap-1 overflow-x-auto">
+              {(
+                [
+                  { id: 'daily', label: 'daily' },
+                  { id: 'month', label: currentMonthKey.slice(2) },
+                  { id: 'foods', label: 'foods' },
+                  { id: 'recipes', label: 'recipes' },
+                  { id: 'goals', label: 'goals' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setCsvTab(t.id)}
+                  className={`rounded-full px-3 py-1 text-[11px] font-medium ${
+                    csvTab === t.id ? 'bg-white text-zinc-950' : 'bg-zinc-900 text-zinc-400'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="rounded-xl bg-zinc-900/80 p-3">
+              <div className="mb-1.5 flex justify-between text-[11px] text-zinc-500">
+                <span className="font-mono">{activePreview.filename}</span>
+                <span>~{activePreview.tokens} tokens</span>
+              </div>
+              <pre className="max-h-40 overflow-auto text-[11px] font-mono text-zinc-300">
+                {activePreview.content}
+              </pre>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => handleDownloadCsv(activePreview.filename, activePreview.content)}
+                className="flex-1 rounded-xl bg-zinc-900 py-2.5 text-xs font-medium text-white hover:bg-zinc-800"
+              >
+                Descargar CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyAiPrompt()}
+                className="flex-1 rounded-xl bg-zinc-900 py-2.5 text-xs font-medium text-emerald-400 hover:bg-zinc-800"
+              >
+                Copiar prompt IA
+              </button>
             </div>
           </div>
-        </div>
-
-        <div className="grid grid-cols-5 gap-1 rounded-xl bg-slate-950 p-1">
-          {(
-            [
-              { id: 'daily', label: 'daily' },
-              { id: 'month', label: currentMonthKey.slice(2) },
-              { id: 'foods', label: 'foods' },
-              { id: 'recipes', label: 'recipes' },
-              { id: 'goals', label: 'goals' },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setCsvTab(t.id)}
-              className={`truncate rounded-lg py-1.5 text-[11px] font-semibold ${
-                csvTab === t.id ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="rounded-2xl bg-slate-950 p-3 ring-1 ring-slate-800">
-          <div className="mb-2 flex items-center justify-between text-[11px] text-slate-400">
-            <span className="font-mono text-emerald-400">
-              {basePath || 'data'}/{activePreview.filename}
-            </span>
-            <span className="tabular-nums">
-              ~{activePreview.tokens} tokens · {activePreview.content.length} B
-            </span>
-          </div>
-          <pre className="max-h-44 overflow-auto text-[11px] leading-relaxed font-mono text-slate-300">
-            {activePreview.content}
-          </pre>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => handleDownloadCsv(activePreview.filename, activePreview.content)}
-            className="flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 py-2.5 text-xs font-semibold text-white ring-1 ring-slate-700 active:scale-95"
-          >
-            <Download className="h-3.5 w-3.5 text-emerald-400" />
-            Descargar CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleCopyAiPrompt()}
-            className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500/15 py-2.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/30 active:scale-95"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <Copy className="h-3 w-3 -ml-0.5" />
-            Prompt IA
-          </button>
-        </div>
+        )}
       </section>
     </div>
   );

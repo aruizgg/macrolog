@@ -1,26 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BarChart3, BookOpen, Plus, Settings, UtensilsCrossed } from 'lucide-react';
+import { BookOpen, Plus, Settings, UtensilsCrossed } from 'lucide-react';
 import { MealEntry, MealSlot, RecipeItem } from './types';
-import { AppProvider, useApp } from './context/AppContext';
+import { AppProvider } from './context/AppContext';
 import { SyncBadge } from './components/SyncBadge';
 import { TodayView } from './components/TodayView';
 import { FoodsView } from './components/FoodsView';
-import { ProgressView } from './components/ProgressView';
 import { SettingsView } from './components/SettingsView';
 import { AddMealSheet, AddMealSheetMode } from './components/AddMealSheet';
 
-type TabId = 'today' | 'foods' | 'progress' | 'settings';
+type TabId = 'today' | 'foods' | 'settings';
 
 const TAB_TITLES: Record<TabId, string> = {
   today: 'MacroLog',
   foods: 'Biblioteca',
-  progress: 'Progreso',
   settings: 'Ajustes',
 };
 
 const AppShell: React.FC = () => {
-  const { setSelectedDate } = useApp();
-
   const [tab, setTab] = useState<TabId>('today');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetSlot, setSheetSlot] = useState<MealSlot | undefined>(undefined);
@@ -63,11 +59,6 @@ const AppShell: React.FC = () => {
     setSheetOpen(true);
   };
 
-  const handleJumpToDate = (dateISO: string) => {
-    setSelectedDate(dateISO);
-    setTab('today');
-  };
-
   return (
     <div className="mx-auto flex min-h-dvh max-w-lg flex-col bg-zinc-950 text-zinc-100">
       {/* Minimal Header */}
@@ -88,7 +79,6 @@ const AppShell: React.FC = () => {
           />
         )}
         {tab === 'foods' && <FoodsView onLogRecipe={openLogRecipe} onToast={showToast} />}
-        {tab === 'progress' && <ProgressView onSelectDate={handleJumpToDate} />}
         {tab === 'settings' && <SettingsView onToast={showToast} />}
       </main>
 
@@ -113,14 +103,13 @@ const AppShell: React.FC = () => {
         </div>
       )}
 
-      {/* Clean 4-Tab Bottom Bar */}
+      {/* Clean 3-Tab Bottom Bar */}
       <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-900 bg-zinc-950/95 backdrop-blur-md">
-        <div className="mx-auto grid max-w-lg grid-cols-4 px-2 pt-2 safe-bottom">
+        <div className="mx-auto grid max-w-lg grid-cols-3 px-2 pt-2 safe-bottom">
           {(
             [
               { id: 'today', label: 'Hoy', icon: UtensilsCrossed },
               { id: 'foods', label: 'Biblioteca', icon: BookOpen },
-              { id: 'progress', label: 'Progreso', icon: BarChart3 },
               { id: 'settings', label: 'Ajustes', icon: Settings },
             ] as const
           ).map(({ id, label, icon: Icon }) => (

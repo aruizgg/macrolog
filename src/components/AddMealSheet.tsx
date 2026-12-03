@@ -142,6 +142,11 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     }
   }, [open, editingMeal, defaultSlot, initialMode, initialRecipe]);
 
+  const parseNumInput = (v: string) => {
+    const n = Number(v.replace(',', '.'));
+    return Number.isFinite(n) ? Math.max(0, n) : 0;
+  };
+
   const filteredRecipes = useMemo(() => {
     const q = recipeQuery.trim().toLowerCase();
     if (!q) return recipes;
@@ -152,12 +157,23 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     );
   }, [recipes, recipeQuery]);
 
-  if (!open) return null;
+  const scaledDraftIngredients = useMemo<RecipeIngredient[]>(() => {
+    return recipeDraftItems.map(({ base, amountText }) => {
+      const amt = parseNumInput(amountText);
+      const baseAmt = base.amount > 0 ? base.amount : 1;
+      const factor = amt / baseAmt;
+      return {
+        ...base,
+        amount: round1(amt),
+        kcal: Math.round(base.kcal * factor),
+        p: round1(base.p * factor),
+        c: round1(base.c * factor),
+        f: round1(base.f * factor),
+      };
+    });
+  }, [recipeDraftItems]);
 
-  const parseNumInput = (v: string) => {
-    const n = Number(v.replace(',', '.'));
-    return Number.isFinite(n) ? Math.max(0, n) : 0;
-  };
+  if (!open) return null;
 
   const handleSelectUnifiedMatch = (match: UnifiedFoodMatch) => {
     setPickedMatch(match);
@@ -321,22 +337,6 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     }
     onClose();
   };
-
-  const scaledDraftIngredients = useMemo<RecipeIngredient[]>(() => {
-    return recipeDraftItems.map(({ base, amountText }) => {
-      const amt = parseNumInput(amountText);
-      const baseAmt = base.amount > 0 ? base.amount : 1;
-      const factor = amt / baseAmt;
-      return {
-        ...base,
-        amount: round1(amt),
-        kcal: Math.round(base.kcal * factor),
-        p: round1(base.p * factor),
-        c: round1(base.c * factor),
-        f: round1(base.f * factor),
-      };
-    });
-  }, [recipeDraftItems]);
 
   const handleRecipeServingsChange = (value: string) => {
     setRecipeServings(value);

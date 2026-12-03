@@ -1,16 +1,29 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Calculator,
   Check,
   ChefHat,
+  Loader2,
   Plus,
+  ScanBarcode,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
-import { FoodItem, FoodUnit, RecipeIngredient, RecipeItem } from '../types';
+import {
+  FoodItem,
+  FoodUnit,
+  OpenFoodFactsProduct,
+  RecipeIngredient,
+  RecipeItem,
+} from '../types';
 import { useApp } from '../context/AppContext';
 import { computeRecipePerServing, fmtKcal, fmtNum, round1 } from '../lib/csv';
+import { fetchProductByBarcode, searchProductsByName } from '../lib/openFoodFacts';
+
+const BarcodeScanner = lazy(() =>
+  import('./BarcodeScanner').then((m) => ({ default: m.BarcodeScanner }))
+);
 
 interface RecipeBuilderModalProps {
   open: boolean;
@@ -38,10 +51,19 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
   const [items, setItems] = useState<RecipeIngredient[]>([]);
 
   // Ingredient picker state
-  const [pickerTab, setPickerTab] = useState<'favorites' | 'manual'>('favorites');
+  const [pickerTab, setPickerTab] = useState<'favorites' | 'scanner' | 'manual'>('favorites');
   const [foodQuery, setFoodQuery] = useState('');
   const [pickedFood, setPickedFood] = useState<FoodItem | null>(null);
   const [pickedAmount, setPickedAmount] = useState('100');
+
+  // Scanner / Open Food Facts state
+  const [offQuery, setOffQuery] = useState('');
+  const [offLoading, setOffLoading] = useState(false);
+  const [offError, setOffError] = useState<string | null>(null);
+  const [offResults, setOffResults] = useState<OpenFoodFactsProduct[]>([]);
+  const [pickedOff, setPickedOff] = useState<OpenFoodFactsProduct | null>(null);
+  const [offGrams, setOffGrams] = useState('100');
+  const [saveOffToFoods, setSaveOffToFoods] = useState(true);
 
   // Manual ingredient state
   const [mName, setMName] = useState('');
@@ -67,6 +89,13 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
     setFoodQuery('');
     setPickedFood(null);
     setPickerTab(foods.length > 0 ? 'favorites' : 'manual');
+    setOffQuery('');
+    setOffLoading(false);
+    setOffError(null);
+    setOffResults([]);
+    setPickedOff(null);
+    setOffGrams('100');
+    setSaveOffToFoods(true);
     setMName('');
     setMAmount('100');
     setMUnit('g');
@@ -119,6 +148,104 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
     ]);
     setPickedFood(null);
     setFoodQuery('');
+  };
+
+  const handleBarcodeDetected = async (barcode: string) => {
+    setOffError(null);
+    setOffLoading(true);
+    setPickedOff(null);
+
+    const clean = barcode.replace(/\D/g, '');
+    const localMatch = foods.find((f) => f.barcode && f.barcode === clean);
+    if (localMatch) {
+      setOffLoading(false);
+      setPickedFood(localMatch);
+      setPickedAmount(String(localMatch.ref));
+      setPickerTab('favorites');
+      onToast('Encontrado en tus favoritos');
+      return;
+    }
+
+    try {
+      const product = await fetchProductByBarcode(barcode);
+      if (!product) {
+        setOffError(`No se encontró el código ${barcode} en Open Food Facts.`);
+      } else {
+        setPickedOff(product);
+        setOffGrams(String(product.servingQty || 100));
+      }
+    } catch (err) {
+      setOffError(err instanceof Error ? err.message : 'Error consultando Open Food Facts');
+    } finally {
+      setOffLoading(false);
+    }
+  };
+
+  const handleOffSearch = async () => {
+    if (offQuery.trim().length < 2) return;
+    setOffError(null);
+    setOffLoading(true);
+    setPickedOff(null);
+    try {
+      const list = await searchProductsByName(offQuery);
+      setOffResults(list);
+      if (list.length === 0) {
+        setOffError('Sin resultados en Open Food Facts.');
+      }
+    } catch (err) {
+      setOffError(err instanceof Error ? err.message : 'Error buscando producto');
+    } finally {
+      setOffLoading(false);
+    }
+  };
+
+  const handleAddPickedOff = () => {
+    if (!pickedOff) return;
+    const grams = parseNum(offGrams);
+    if (grams <= 0) return;
+    const factor = grams / 100;
+
+    let foodId: string | undefined;
+    if (saveOffToFoods) {
+      const existing = foods.find(
+        (f) =>
+          (pickedOff.barcode && f.barcode === pickedOff.barcode) ||
+          f.name.toLowerCase() === pickedOff.name.toLowerCase()
+      );
+      if (existing) {
+        foodId = existing.id;
+      } else {
+        const created = addFood({
+          name: pickedOff.name,
+          unit: 'g',
+          ref: 100,
+          kcal: pickedOff.kcal100,
+          p: pickedOff.p100,
+          c: pickedOff.c100,
+          f: pickedOff.f100,
+          barcode: pickedOff.barcode,
+        });
+        foodId = created.id;
+      }
+    }
+
+    setItems((prev) => [
+      ...prev,
+      {
+        foodId,
+        name: pickedOff.name,
+        amount: round1(grams),
+        unit: 'g',
+        kcal: Math.round(pickedOff.kcal100 * factor),
+        p: round1(pickedOff.p100 * factor),
+        c: round1(pickedOff.c100 * factor),
+        f: round1(pickedOff.f100 * factor),
+      },
+    ]);
+    setPickedOff(null);
+    setOffResults([]);
+    setOffQuery('');
+    onToast(`Ingrediente añadido: ${pickedOff.name}`);
   };
 
   const handleAddManualIngredient = () => {
@@ -192,8 +319,7 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
     setItems((prev) => prev.filter((_, idx) => idx !== index));
   };
 
-  const handleSaveRecipe = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveRecipe = () => {
     const cleanName = name.trim();
     if (!cleanName || items.length === 0) return;
 
@@ -220,6 +346,19 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
     onClose();
   };
 
+  const offPreview = pickedOff
+    ? (() => {
+        const g = parseNum(offGrams);
+        const factor = g / 100;
+        return {
+          kcal: Math.round(pickedOff.kcal100 * factor),
+          p: round1(pickedOff.p100 * factor),
+          c: round1(pickedOff.c100 * factor),
+          f: round1(pickedOff.f100 * factor),
+        };
+      })()
+    : null;
+
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-xs">
       <div className="flex max-h-[94dvh] w-full max-w-lg flex-col rounded-t-3xl sm:rounded-3xl bg-slate-900 ring-1 ring-slate-800 shadow-2xl overflow-hidden">
@@ -242,7 +381,7 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <form onSubmit={handleSaveRecipe} className="flex-1 overflow-y-auto px-4 py-4 space-y-4 safe-bottom">
+        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4 safe-bottom">
           {/* Name + Servings */}
           <div className="grid grid-cols-3 gap-2.5">
             <div className="col-span-2">
@@ -368,13 +507,13 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
 
           {/* Add Ingredient Section */}
           <div className="rounded-2xl bg-slate-950/70 p-3 ring-1 ring-slate-800 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-300">Añadir ingrediente</span>
               <div className="flex rounded-lg bg-slate-900 p-0.5 ring-1 ring-slate-800">
                 <button
                   type="button"
                   onClick={() => setPickerTab('favorites')}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                  className={`rounded-md px-2 py-1 text-[11px] font-semibold ${
                     pickerTab === 'favorites' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'
                   }`}
                 >
@@ -382,8 +521,18 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setPickerTab('scanner')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold ${
+                    pickerTab === 'scanner' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'
+                  }`}
+                >
+                  <ScanBarcode className="h-3 w-3" />
+                  Escáner
+                </button>
+                <button
+                  type="button"
                   onClick={() => setPickerTab('manual')}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
+                  className={`rounded-md px-2 py-1 text-[11px] font-semibold ${
                     pickerTab === 'manual' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'
                   }`}
                 >
@@ -392,8 +541,9 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
               </div>
             </div>
 
-            {pickerTab === 'favorites' ? (
-              !pickedFood ? (
+            {/* FAVORITES PICKER */}
+            {pickerTab === 'favorites' &&
+              (!pickedFood ? (
                 <div className="space-y-2">
                   <div className="relative">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
@@ -407,7 +557,7 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
                   </div>
                   {filteredFoods.length === 0 ? (
                     <p className="py-2 text-center text-xs text-slate-500">
-                      No hay alimentos favoritos. Cambia a "Manual" para añadir cualquiera.
+                      No hay alimentos favoritos. Usa "Escáner" o "Manual" para añadir cualquiera.
                     </p>
                   ) : (
                     <div className="max-h-40 space-y-1 overflow-y-auto pr-0.5">
@@ -479,37 +629,205 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
                     )}
                   </div>
                 </div>
-              )
-            ) : (
+              ))}
+
+            {/* BARCODE SCANNER + OPEN FOOD FACTS */}
+            {pickerTab === 'scanner' &&
+              (!pickedOff ? (
+                <div className="space-y-3">
+                  <Suspense
+                    fallback={
+                      <div className="flex items-center justify-center gap-2 rounded-xl bg-slate-900 py-6 text-xs text-slate-400">
+                        <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                        Cargando escáner...
+                      </div>
+                    }
+                  >
+                    <BarcodeScanner onDetected={(code) => void handleBarcodeDetected(code)} />
+                  </Suspense>
+
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="O busca producto en Open Food Facts..."
+                      value={offQuery}
+                      onChange={(e) => setOffQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleOffSearch();
+                        }
+                      }}
+                      className="flex-1 rounded-xl bg-slate-900 px-3 py-2 text-xs text-white placeholder-slate-500 ring-1 ring-slate-800"
+                    />
+                    <button
+                      type="button"
+                      disabled={offLoading}
+                      onClick={() => void handleOffSearch()}
+                      className="rounded-xl bg-slate-800 px-3 text-xs font-semibold text-white ring-1 ring-slate-700"
+                    >
+                      Buscar
+                    </button>
+                  </div>
+
+                  {offLoading && (
+                    <div className="flex items-center justify-center gap-2 py-2 text-xs text-slate-400">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                      Consultando Open Food Facts...
+                    </div>
+                  )}
+
+                  {offError && (
+                    <p className="rounded-xl bg-rose-500/10 px-3 py-2 text-xs text-rose-300 ring-1 ring-rose-500/20">
+                      {offError}
+                    </p>
+                  )}
+
+                  {offResults.length > 0 && (
+                    <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                      {offResults.map((prod) => (
+                        <button
+                          key={`${prod.barcode}-${prod.name}`}
+                          type="button"
+                          onClick={() => {
+                            setPickedOff(prod);
+                            setOffGrams(String(prod.servingQty || 100));
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl bg-slate-900 px-3 py-2 text-left text-xs ring-1 ring-slate-800 hover:ring-emerald-500/50"
+                        >
+                          <span className="truncate font-medium text-white">{prod.name}</span>
+                          <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
+                            {prod.kcal100} kcal/100g
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2.5 rounded-xl bg-slate-900 p-3 ring-1 ring-emerald-500/30">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-white">{pickedOff.name}</p>
+                      <p className="text-[11px] text-slate-400">
+                        100g: {pickedOff.kcal100} kcal · P {fmtNum(pickedOff.p100)} · C{' '}
+                        {fmtNum(pickedOff.c100)} · G {fmtNum(pickedOff.f100)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPickedOff(null)}
+                      className="shrink-0 text-[11px] text-slate-400 hover:text-white"
+                    >
+                      Volver
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      step="any"
+                      min="1"
+                      inputMode="decimal"
+                      value={offGrams}
+                      onChange={(e) => setOffGrams(e.target.value)}
+                      className="flex-1 rounded-xl bg-slate-950 px-3 py-2 text-sm font-bold text-white ring-1 ring-slate-800"
+                    />
+                    <span className="text-xs font-semibold text-slate-400">g</span>
+                    <button
+                      type="button"
+                      onClick={handleAddPickedOff}
+                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-bold text-slate-950 active:scale-95"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Añadir
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1">
+                    {[20, 50, 100, 150, 200].map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => setOffGrams(String(g))}
+                        className="rounded-lg bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300"
+                      >
+                        {g}g
+                      </button>
+                    ))}
+                    {pickedOff.servingQty && (
+                      <button
+                        type="button"
+                        onClick={() => setOffGrams(String(pickedOff.servingQty))}
+                        className="rounded-lg bg-sky-500/20 px-2 py-0.5 text-[11px] text-sky-300"
+                      >
+                        Ración ({pickedOff.servingQty}g)
+                      </button>
+                    )}
+                  </div>
+
+                  {offPreview && (
+                    <p className="text-[11px] text-slate-300 tabular-nums">
+                      Aporta: <strong className="text-emerald-400">{fmtKcal(offPreview.kcal)} kcal</strong>{' '}
+                      · P {fmtNum(offPreview.p)}g · C {fmtNum(offPreview.c)}g · G{' '}
+                      {fmtNum(offPreview.f)}g
+                    </p>
+                  )}
+
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={saveOffToFoods}
+                      onChange={(e) => setSaveOffToFoods(e.target.checked)}
+                      className="rounded accent-emerald-500"
+                    />
+                    Guardar también en favoritos (foods.csv)
+                  </label>
+                </div>
+              ))}
+
+            {/* MANUAL INGREDIENT */}
+            {pickerTab === 'manual' && (
               <div className="space-y-2.5">
-                <div className="grid grid-cols-3 gap-2">
+                <div className="flex items-center gap-1.5">
                   <input
                     type="text"
                     placeholder="Nombre ingrediente"
                     value={mName}
                     onChange={(e) => setMName(e.target.value)}
-                    className="col-span-2 rounded-xl bg-slate-900 px-3 py-2 text-xs text-white placeholder-slate-500 ring-1 ring-slate-800"
+                    className="flex-1 rounded-xl bg-slate-900 px-3 py-2 text-xs text-white placeholder-slate-500 ring-1 ring-slate-800"
                   />
-                  <div className="flex gap-1">
-                    <input
-                      type="number"
-                      step="any"
-                      min="0.1"
-                      inputMode="decimal"
-                      value={mAmount}
-                      onChange={(e) => setMAmount(e.target.value)}
-                      className="w-full rounded-xl bg-slate-900 px-2 py-2 text-xs text-white ring-1 ring-slate-800"
-                    />
-                    <select
-                      value={mUnit}
-                      onChange={(e) => setMUnit(e.target.value as FoodUnit)}
-                      className="rounded-xl bg-slate-900 px-1.5 py-2 text-xs text-slate-200 ring-1 ring-slate-800"
-                    >
-                      <option value="g">g</option>
-                      <option value="ml">ml</option>
-                      <option value="u">u</option>
-                    </select>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPickerTab('scanner')}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-500/15 px-2.5 py-2 text-xs font-semibold text-emerald-400 ring-1 ring-emerald-500/30 active:scale-95"
+                    title="Escanear código de barras"
+                  >
+                    <ScanBarcode className="h-3.5 w-3.5" />
+                    Escanear
+                  </button>
+                </div>
+
+                <div className="flex gap-1.5">
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.1"
+                    inputMode="decimal"
+                    placeholder="Cantidad"
+                    value={mAmount}
+                    onChange={(e) => setMAmount(e.target.value)}
+                    className="flex-1 rounded-xl bg-slate-900 px-3 py-2 text-xs text-white ring-1 ring-slate-800"
+                  />
+                  <select
+                    value={mUnit}
+                    onChange={(e) => setMUnit(e.target.value as FoodUnit)}
+                    className="rounded-xl bg-slate-900 px-2.5 py-2 text-xs text-slate-200 ring-1 ring-slate-800"
+                  >
+                    <option value="g">g</option>
+                    <option value="ml">ml</option>
+                    <option value="u">u</option>
+                  </select>
                 </div>
 
                 <div className="grid grid-cols-4 gap-1.5">
@@ -597,14 +915,15 @@ export const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
 
           {/* Save Recipe Button */}
           <button
-            type="submit"
+            type="button"
+            onClick={handleSaveRecipe}
             disabled={!name.trim() || items.length === 0}
             className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 text-sm font-bold text-slate-950 shadow-lg shadow-emerald-500/20 active:scale-[0.98] transition disabled:opacity-40"
           >
             <Check className="h-4 w-4" />
             {editingRecipe ? 'Guardar cambios' : 'Guardar comida compuesta'}
           </button>
-        </form>
+        </div>
       </div>
     </div>
   );

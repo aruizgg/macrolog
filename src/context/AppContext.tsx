@@ -88,6 +88,7 @@ interface AppContextValue {
     time: string;
     slot: MealSlot;
     asSeparateItems?: boolean;
+    customItems?: RecipeIngredient[];
   }) => number;
   saveGoal: (goal: GoalEntry) => void;
   deleteGoal: (fromDate: string) => void;
@@ -650,41 +651,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       time: string;
       slot: MealSlot;
       asSeparateItems?: boolean;
+      customItems?: RecipeIngredient[];
     }): number => {
       const count = Math.max(0.1, opts.servingsCount || 1);
       const mk = getMonthKey(opts.dateISO);
       let newEntries: MealEntry[] = [];
 
-      if (opts.asSeparateItems && opts.recipe.items.length > 0) {
-        const scale = count / (opts.recipe.servings || 1);
-        newEntries = opts.recipe.items.map((it) => ({
-          id: shortId('m'),
-          date: opts.dateISO,
-          time: opts.time,
-          meal: opts.slot,
-          name: it.name,
-          qty: `${fmtNum(it.amount * scale)}${it.unit}`,
-          kcal: Math.round(it.kcal * scale),
-          p: round1(it.p * scale),
-          c: round1(it.c * scale),
-          f: round1(it.f * scale),
-        }));
-      } else {
-        newEntries = [
-          {
+      const hasCustom = Array.isArray(opts.customItems);
+      const activeCustom = hasCustom
+        ? opts.customItems!.filter((it) => it.amount > 0)
+        : null;
+
+      if (opts.asSeparateItems) {
+        if (activeCustom && activeCustom.length > 0) {
+          newEntries = activeCustom.map((it) => ({
             id: shortId('m'),
             date: opts.dateISO,
             time: opts.time,
             meal: opts.slot,
-            name: opts.recipe.name,
-            qty: `${fmtNum(count)}u`,
-            kcal: Math.round(opts.recipe.kcal * count),
-            p: round1(opts.recipe.p * count),
-            c: round1(opts.recipe.c * count),
-            f: round1(opts.recipe.f * count),
-          },
-        ];
+            name: it.name,
+            qty: `${fmtNum(it.amount)}${it.unit}`,
+            kcal: Math.round(it.kcal),
+            p: round1(it.p),
+            c: round1(it.c),
+            f: round1(it.f),
+          }));
+        } else if (!hasCustom && opts.recipe.items.length > 0) {
+          const scale = count / (opts.recipe.servings || 1);
+          newEntries = opts.recipe.items.map((it) => ({
+            id: shortId('m'),
+            date: opts.dateISO,
+            time: opts.time,
+            meal: opts.slot,
+            name: it.name,
+            qty: `${fmtNum(it.amount * scale)}${it.unit}`,
+            kcal: Math.round(it.kcal * scale),
+            p: round1(it.p * scale),
+            c: round1(it.c * scale),
+            f: round1(it.f * scale),
+          }));
+        }
+      } else {
+        if (activeCustom) {
+          if (activeCustom.length === 0) return 0;
+          const totals = computeRecipePerServing(activeCustom, 1);
+          newEntries = [
+            {
+              id: shortId('m'),
+              date: opts.dateISO,
+              time: opts.time,
+              meal: opts.slot,
+              name: opts.recipe.name,
+              qty: `${fmtNum(count)}u`,
+              kcal: totals.kcal,
+              p: totals.p,
+              c: totals.c,
+              f: totals.f,
+            },
+          ];
+        } else {
+          newEntries = [
+            {
+              id: shortId('m'),
+              date: opts.dateISO,
+              time: opts.time,
+              meal: opts.slot,
+              name: opts.recipe.name,
+              qty: `${fmtNum(count)}u`,
+              kcal: Math.round(opts.recipe.kcal * count),
+              p: round1(opts.recipe.p * count),
+              c: round1(opts.recipe.c * count),
+              f: round1(opts.recipe.f * count),
+            },
+          ];
+        }
       }
+
+      if (newEntries.length === 0) return 0;
 
       setData((prev) => {
         const nextMonthMeals = sortMeals([...(prev.mealsByMonth[mk] || []), ...newEntries]);

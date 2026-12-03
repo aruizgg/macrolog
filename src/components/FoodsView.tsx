@@ -17,10 +17,11 @@ import { FoodSearchPanel, UnifiedFoodMatch } from './FoodSearchPanel';
 import { RecipeBuilderModal } from './RecipeBuilderModal';
 
 interface FoodsViewProps {
+  onLogRecipe: (recipe: RecipeItem) => void;
   onToast: (msg: string) => void;
 }
 
-export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
+export const FoodsView: React.FC<FoodsViewProps> = ({ onLogRecipe, onToast }) => {
   const {
     foods,
     recipes,
@@ -30,7 +31,6 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
     deleteFood,
     deleteRecipe,
     addMeal,
-    logRecipeToDate,
   } = useApp();
 
   const [section, setSection] = useState<'foods' | 'recipes'>('recipes');
@@ -159,15 +159,7 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
   };
 
   const handleQuickAddRecipe = (recipe: RecipeItem) => {
-    logRecipeToDate({
-      recipe,
-      servingsCount: 1,
-      dateISO: selectedDate,
-      time: getNowTimeHHMM(),
-      slot: getDefaultMealSlotForTime(),
-      asSeparateItems: false,
-    });
-    onToast(`Añadida comida: ${recipe.name}`);
+    onLogRecipe(recipe);
   };
 
   return (

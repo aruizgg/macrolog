@@ -6,14 +6,15 @@ import {
   ChefHat,
   Loader2,
   Plus,
+  RotateCcw,
   ScanBarcode,
   Search,
   Utensils,
   X,
 } from 'lucide-react';
-import { MEAL_SLOTS, MealEntry, MealSlot, RecipeItem } from '../types';
+import { MEAL_SLOTS, MealEntry, MealSlot, RecipeIngredient, RecipeItem } from '../types';
 import { useApp } from '../context/AppContext';
-import { fmtKcal, fmtNum, round1 } from '../lib/csv';
+import { computeRecipePerServing, fmtKcal, fmtNum, round1 } from '../lib/csv';
 import { getDefaultMealSlotForTime, getNowTimeHHMM } from '../lib/date';
 import { fetchProductByBarcode } from '../lib/openFoodFacts';
 import { FoodSearchPanel, UnifiedFoodMatch } from './FoodSearchPanel';
@@ -25,12 +26,18 @@ const BarcodeScanner = lazy(() =>
 
 export type AddMealSheetMode = 'search' | 'recipes' | 'scanner' | 'manual';
 
+interface EditableRecipeIngredient {
+  base: RecipeIngredient;
+  amountText: string;
+}
+
 interface AddMealSheetProps {
   open: boolean;
   onClose: () => void;
   defaultSlot?: MealSlot;
   editingMeal?: MealEntry | null;
   initialMode?: AddMealSheetMode;
+  initialRecipe?: RecipeItem | null;
   onToast: (msg: string) => void;
 }
 
@@ -40,6 +47,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   defaultSlot,
   editingMeal,
   initialMode = 'search',
+  initialRecipe = null,
   onToast,
 }) => {
   const { selectedDate, foods, recipes, addMeal, updateMeal, addFood, logRecipeToDate } = useApp();
@@ -70,8 +78,26 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   const [recipeQuery, setRecipeQuery] = useState('');
   const [selectedRecipe, setSelectedRecipe] = useState<RecipeItem | null>(null);
   const [recipeServings, setRecipeServings] = useState('1');
+  const [recipeDraftItems, setRecipeDraftItems] = useState<EditableRecipeIngredient[]>([]);
+  const [recipeCustomized, setRecipeCustomized] = useState(false);
   const [logAsSeparate, setLogAsSeparate] = useState(false);
   const [recipeBuilderOpen, setRecipeBuilderOpen] = useState(false);
+
+  const buildDraftItems = (recipe: RecipeItem, servingsCount: number): EditableRecipeIngredient[] => {
+    const scale = servingsCount / (recipe.servings || 1);
+    return recipe.items.map((it) => ({
+      base: it,
+      amountText: fmtNum(it.amount * scale),
+    }));
+  };
+
+  const selectRecipeForLogging = (recipe: RecipeItem, servingsCount = 1) => {
+    setSelectedRecipe(recipe);
+    setRecipeServings(String(servingsCount));
+    setRecipeDraftItems(buildDraftItems(recipe, servingsCount));
+    setRecipeCustomized(false);
+    setLogAsSeparate(false);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -102,12 +128,19 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       setC('');
       setF('');
       setSaveAsFavorite(false);
-      setSelectedRecipe(null);
       setRecipeQuery('');
-      setRecipeServings('1');
-      setLogAsSeparate(false);
+      if (initialRecipe) {
+        setMode('recipes');
+        selectRecipeForLogging(initialRecipe, 1);
+      } else {
+        setSelectedRecipe(null);
+        setRecipeServings('1');
+        setRecipeDraftItems([]);
+        setRecipeCustomized(false);
+        setLogAsSeparate(false);
+      }
     }
-  }, [open, editingMeal, defaultSlot, initialMode]);
+  }, [open, editingMeal, defaultSlot, initialMode, initialRecipe]);
 
   const filteredRecipes = useMemo(() => {
     const q = recipeQuery.trim().toLowerCase();
@@ -289,10 +322,46 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     onClose();
   };
 
+  const scaledDraftIngredients = useMemo<RecipeIngredient[]>(() => {
+    return recipeDraftItems.map(({ base, amountText }) => {
+      const amt = parseNumInput(amountText);
+      const baseAmt = base.amount > 0 ? base.amount : 1;
+      const factor = amt / baseAmt;
+      return {
+        ...base,
+        amount: round1(amt),
+        kcal: Math.round(base.kcal * factor),
+        p: round1(base.p * factor),
+        c: round1(base.c * factor),
+        f: round1(base.f * factor),
+      };
+    });
+  }, [recipeDraftItems]);
+
+  const handleRecipeServingsChange = (value: string) => {
+    setRecipeServings(value);
+    const count = parseNumInput(value);
+    if (selectedRecipe && count > 0) {
+      setRecipeDraftItems(buildDraftItems(selectedRecipe, count));
+      setRecipeCustomized(false);
+    }
+  };
+
+  const handleDraftAmountChange = (index: number, nextValue: string) => {
+    setRecipeDraftItems((prev) =>
+      prev.map((row, idx) => (idx === index ? { ...row, amountText: nextValue } : row))
+    );
+    setRecipeCustomized(true);
+  };
+
   const handleLogRecipe = () => {
     if (!selectedRecipe) return;
-    const count = parseNumInput(recipeServings);
-    if (count <= 0) return;
+    const count = Math.max(0.1, parseNumInput(recipeServings) || 1);
+    const activeItems = scaledDraftIngredients.filter((it) => it.amount > 0);
+    if (selectedRecipe.items.length > 0 && activeItems.length === 0) {
+      onToast('Deja al menos un ingrediente con cantidad mayor a 0');
+      return;
+    }
 
     const addedCount = logRecipeToDate({
       recipe: selectedRecipe,
@@ -301,13 +370,16 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       time: time || getNowTimeHHMM(),
       slot,
       asSeparateItems: logAsSeparate,
+      customItems: selectedRecipe.items.length > 0 ? activeItems : undefined,
     });
-    onToast(
-      logAsSeparate
-        ? `Añadidos ${addedCount} ingredientes de "${selectedRecipe.name}"`
-        : `Añadida comida: ${selectedRecipe.name}`
-    );
-    onClose();
+    if (addedCount > 0) {
+      onToast(
+        logAsSeparate
+          ? `Añadidos ${addedCount} ingredientes de "${selectedRecipe.name}"`
+          : `Añadida comida: ${selectedRecipe.name}`
+      );
+      onClose();
+    }
   };
 
   const matchPreview = pickedMatch
@@ -324,15 +396,17 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     : null;
 
   const recipePreview = selectedRecipe
-    ? (() => {
-        const count = parseNumInput(recipeServings);
-        return {
-          kcal: Math.round(selectedRecipe.kcal * count),
-          p: round1(selectedRecipe.p * count),
-          c: round1(selectedRecipe.c * count),
-          f: round1(selectedRecipe.f * count),
-        };
-      })()
+    ? selectedRecipe.items.length > 0
+      ? computeRecipePerServing(scaledDraftIngredients, 1)
+      : (() => {
+          const count = parseNumInput(recipeServings);
+          return {
+            kcal: Math.round(selectedRecipe.kcal * count),
+            p: round1(selectedRecipe.p * count),
+            c: round1(selectedRecipe.c * count),
+            f: round1(selectedRecipe.f * count),
+          };
+        })()
     : null;
 
   return (
@@ -609,11 +683,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                         <button
                           key={r.id}
                           type="button"
-                          onClick={() => {
-                            setSelectedRecipe(r);
-                            setRecipeServings('1');
-                            setLogAsSeparate(false);
-                          }}
+                          onClick={() => selectRecipeForLogging(r, 1)}
                           className="flex w-full items-start justify-between gap-2 rounded-2xl bg-slate-950/80 px-3.5 py-3 text-left ring-1 ring-slate-800 hover:ring-emerald-500/50 active:scale-[0.99] transition"
                         >
                           <div className="min-w-0 flex-1">
@@ -635,13 +705,13 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                 </>
               ) : (
                 <div className="space-y-4">
-                  <div className="rounded-2xl bg-slate-950 p-3.5 ring-1 ring-slate-800 space-y-2">
+                  <div className="rounded-2xl bg-slate-950 p-3.5 ring-1 ring-slate-800">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <p className="text-sm font-bold text-white">{selectedRecipe.name}</p>
                         <p className="text-xs text-slate-400">
                           {selectedRecipe.items.length} ingredientes · {fmtKcal(selectedRecipe.kcal)}{' '}
-                          kcal / ración
+                          kcal / ración base
                         </p>
                       </div>
                       <button
@@ -652,49 +722,126 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                         Cambiar
                       </button>
                     </div>
-                    <div className="flex flex-wrap gap-1">
-                      {selectedRecipe.items.map((it, idx) => (
-                        <span
-                          key={`${it.name}-${idx}`}
-                          className="rounded-md bg-slate-900 px-2 py-0.5 text-[11px] text-slate-400"
-                        >
-                          {it.name} ({fmtNum(it.amount)}
-                          {it.unit})
-                        </span>
-                      ))}
+                  </div>
+
+                  {/* Servings multiplier */}
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-slate-400">
+                      Escalar por raciones
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        step="0.25"
+                        min="0.25"
+                        inputMode="decimal"
+                        value={recipeServings}
+                        onChange={(e) => handleRecipeServingsChange(e.target.value)}
+                        className="w-24 rounded-xl bg-slate-950 px-3 py-2 text-sm font-bold text-white ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
+                      />
+                      <div className="flex flex-1 flex-wrap gap-1.5">
+                        {[0.5, 1, 1.5, 2].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => handleRecipeServingsChange(String(preset))}
+                            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+                              !recipeCustomized && Number(recipeServings) === preset
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'bg-slate-800 text-slate-300'
+                            }`}
+                          >
+                            {preset}x
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                      Número de raciones
-                    </label>
-                    <input
-                      type="number"
-                      step="0.25"
-                      min="0.25"
-                      inputMode="decimal"
-                      value={recipeServings}
-                      onChange={(e) => setRecipeServings(e.target.value)}
-                      className="w-full rounded-xl bg-slate-950 px-3.5 py-3 text-lg font-bold text-white ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-                    />
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {[0.5, 1, 1.5, 2].map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setRecipeServings(String(preset))}
-                          className={`rounded-lg px-3 py-1 text-xs font-semibold ${
-                            Number(recipeServings) === preset
-                              ? 'bg-emerald-500 text-slate-950'
-                              : 'bg-slate-800 text-slate-300'
-                          }`}
-                        >
-                          {preset} {preset === 1 ? 'ración' : 'raciones'}
-                        </button>
-                      ))}
+                  {/* Editable Ingredients List */}
+                  {recipeDraftItems.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-300">
+                          Ajustar cantidades de ingredientes
+                        </span>
+                        {recipeCustomized && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              selectRecipeForLogging(
+                                selectedRecipe,
+                                Math.max(0.25, parseNumInput(recipeServings) || 1)
+                              )
+                            }
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400 hover:underline"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Restablecer
+                          </button>
+                        )}
+                      </div>
+
+                      <ul className="space-y-1.5">
+                        {recipeDraftItems.map((row, idx) => {
+                          const scaled = scaledDraftIngredients[idx];
+                          const isZero = !scaled || scaled.amount <= 0;
+                          return (
+                            <li
+                              key={`${row.base.name}-${idx}`}
+                              className={`flex items-center justify-between gap-2 rounded-2xl bg-slate-950/90 px-3 py-2 ring-1 transition ${
+                                isZero
+                                  ? 'ring-slate-800/50 opacity-50'
+                                  : 'ring-slate-800'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-xs font-semibold text-white">
+                                  {row.base.name}
+                                </p>
+                                <p className="text-[11px] text-slate-400 tabular-nums">
+                                  <span className="font-semibold text-emerald-400">
+                                    {fmtKcal(scaled?.kcal || 0)} kcal
+                                  </span>{' '}
+                                  · P {fmtNum(scaled?.p || 0)} · C {fmtNum(scaled?.c || 0)} · G{' '}
+                                  {fmtNum(scaled?.f || 0)}
+                                </p>
+                              </div>
+
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  inputMode="decimal"
+                                  value={row.amountText}
+                                  onChange={(e) => handleDraftAmountChange(idx, e.target.value)}
+                                  className="w-18 rounded-xl bg-slate-900 px-2.5 py-1.5 text-right text-xs font-bold text-white ring-1 ring-slate-700 focus:outline-none focus:ring-emerald-500"
+                                  aria-label={`Cantidad de ${row.base.name}`}
+                                />
+                                <span className="w-5 text-[11px] font-medium text-slate-400">
+                                  {row.base.unit}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleDraftAmountChange(idx, isZero ? fmtNum(row.base.amount) : '0')
+                                  }
+                                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                                  title={isZero ? 'Restaurar ingrediente' : 'Omitir esta vez'}
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <p className="text-[11px] text-slate-500">
+                        Los cambios solo aplican a este registro y no modifican tu comida guardada.
+                      </p>
                     </div>
-                  </div>
+                  )}
 
                   {recipePreview && (
                     <div className="grid grid-cols-4 gap-2 rounded-2xl bg-slate-950/90 p-3 text-center ring-1 ring-slate-800">
@@ -906,8 +1053,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         open={recipeBuilderOpen}
         onClose={() => setRecipeBuilderOpen(false)}
         onSaved={(created) => {
-          setSelectedRecipe(created);
-          setRecipeServings('1');
+          selectRecipeForLogging(created, 1);
           setMode('recipes');
         }}
         onToast={onToast}

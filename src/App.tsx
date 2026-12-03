@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BarChart3, BookOpen, Plus, ScanBarcode, Settings, UtensilsCrossed } from 'lucide-react';
-import { MealEntry, MealSlot } from './types';
+import { MealEntry, MealSlot, RecipeItem } from './types';
 import { AppProvider, useApp } from './context/AppContext';
 import { SyncBadge } from './components/SyncBadge';
 import { TodayView } from './components/TodayView';
@@ -18,6 +18,7 @@ const AppShell: React.FC = () => {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetSlot, setSheetSlot] = useState<MealSlot | undefined>(undefined);
   const [sheetMode, setSheetMode] = useState<AddMealSheetMode>('search');
+  const [sheetRecipe, setSheetRecipe] = useState<RecipeItem | null>(null);
   const [editingMeal, setEditingMeal] = useState<MealEntry | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -33,13 +34,23 @@ const AppShell: React.FC = () => {
 
   const openQuickAdd = (slot?: MealSlot, mode: AddMealSheetMode = 'search') => {
     setEditingMeal(null);
+    setSheetRecipe(null);
     setSheetSlot(slot);
     setSheetMode(mode);
     setSheetOpen(true);
   };
 
+  const openLogRecipe = (recipe: RecipeItem) => {
+    setEditingMeal(null);
+    setSheetSlot(undefined);
+    setSheetRecipe(recipe);
+    setSheetMode('recipes');
+    setSheetOpen(true);
+  };
+
   const openEditMeal = (entry: MealEntry) => {
     setEditingMeal(entry);
+    setSheetRecipe(null);
     setSheetSlot(entry.meal);
     setSheetMode('manual');
     setSheetOpen(true);
@@ -84,7 +95,7 @@ const AppShell: React.FC = () => {
             onToast={showToast}
           />
         )}
-        {tab === 'foods' && <FoodsView onToast={showToast} />}
+        {tab === 'foods' && <FoodsView onLogRecipe={openLogRecipe} onToast={showToast} />}
         {tab === 'progress' && <ProgressView onSelectDate={handleJumpToDate} />}
         {tab === 'settings' && <SettingsView onToast={showToast} />}
       </main>
@@ -162,10 +173,14 @@ const AppShell: React.FC = () => {
       {/* Add / Edit Meal Bottom Sheet */}
       <AddMealSheet
         open={sheetOpen}
-        onClose={() => setSheetOpen(false)}
+        onClose={() => {
+          setSheetOpen(false);
+          setSheetRecipe(null);
+        }}
         defaultSlot={sheetSlot}
         editingMeal={editingMeal}
         initialMode={sheetMode}
+        initialRecipe={sheetRecipe}
         onToast={showToast}
       />
     </div>

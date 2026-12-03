@@ -1,19 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeRecipePerServing,
   fmtNum,
   getGoalForDate,
   parseDailyCsv,
   parseFoodsCsv,
   parseGoalsCsv,
   parseMealsCsv,
+  parseRecipesCsv,
   serializeDailyCsv,
   serializeFoodsCsv,
   serializeGoalsCsv,
   serializeMealsCsv,
+  serializeRecipesCsv,
   summarizeMealsForDate,
 } from './csv';
 import { decodeBase64Utf8, encodeBase64Utf8 } from './github';
-import { FoodItem, GoalEntry, MealEntry } from '../types';
+import { FoodItem, GoalEntry, MealEntry, RecipeItem } from '../types';
 
 describe('Token-efficient CSV engine', () => {
   it('formats numbers compactly without trailing .0', () => {
@@ -114,6 +117,28 @@ describe('Token-efficient CSV engine', () => {
     expect(getGoalForDate(parsed, '2026-03-15').kcal).toBe(2400);
     expect(getGoalForDate(parsed, '2026-06-01').kcal).toBe(1950);
     expect(getGoalForDate(parsed, '2026-12-03').kcal).toBe(1950);
+  });
+
+  it('roundtrips recipes.csv with multiple ingredients and per-serving macro calculation', () => {
+    const items = [
+      { foodId: 'f003', name: 'Avena en copos', amount: 70, unit: 'g' as const, kcal: 260, p: 9.5, c: 41.3, f: 4.9 },
+      { foodId: 'f008', name: 'Proteína whey, vainilla', amount: 30, unit: 'g' as const, kcal: 118, p: 24, c: 2, f: 1.5 },
+      { name: 'Arándanos', amount: 50, unit: 'g' as const, kcal: 29, p: 0.4, c: 7.2, f: 0.2 },
+    ];
+    const perServing = computeRecipePerServing(items, 2);
+    expect(perServing).toEqual({ kcal: 204, p: 17, c: 25.3, f: 3.3 });
+
+    const recipe: RecipeItem = {
+      id: 'r1x9',
+      name: 'Bol proteico, especial',
+      servings: 2,
+      ...perServing,
+      items,
+    };
+
+    const csv = serializeRecipesCsv([recipe]);
+    const parsed = parseRecipesCsv(csv);
+    expect(parsed).toEqual([recipe]);
   });
 
   it('encodes and decodes UTF-8 Spanish text safely in Base64', () => {

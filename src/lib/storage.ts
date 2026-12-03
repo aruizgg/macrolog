@@ -1,4 +1,4 @@
-import { DailySummary, FoodItem, GitHubConfig, GoalEntry, MealEntry } from '../types';
+import { DailySummary, FoodItem, GitHubConfig, GoalEntry, MealEntry, RecipeItem } from '../types';
 
 const KEYS = {
   CONFIG: 'macrolog_gh_config_v1',
@@ -11,6 +11,7 @@ export interface PersistedData {
   mealsByMonth: Record<string, MealEntry[]>;
   daily: DailySummary[];
   foods: FoodItem[];
+  recipes: RecipeItem[];
   goals: GoalEntry[];
   loadedMonths: string[];
   lastSyncedAt?: string;
@@ -20,6 +21,7 @@ export interface DirtyState {
   months: string[];
   daily: boolean;
   foods: boolean;
+  recipes: boolean;
   goals: boolean;
 }
 
@@ -27,11 +29,12 @@ export const EMPTY_DIRTY: DirtyState = {
   months: [],
   daily: false,
   foods: false,
+  recipes: false,
   goals: false,
 };
 
 export function hasDirtyChanges(dirty: DirtyState): boolean {
-  return dirty.months.length > 0 || dirty.daily || dirty.foods || dirty.goals;
+  return dirty.months.length > 0 || dirty.daily || dirty.foods || dirty.recipes || dirty.goals;
 }
 
 export function loadConfig(): GitHubConfig {
@@ -76,6 +79,7 @@ export function loadPersistedData(): PersistedData {
         mealsByMonth: parsed.mealsByMonth || {},
         daily: Array.isArray(parsed.daily) ? parsed.daily : [],
         foods: Array.isArray(parsed.foods) ? parsed.foods : [],
+        recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
         goals: Array.isArray(parsed.goals) ? parsed.goals : [],
         loadedMonths: Array.isArray(parsed.loadedMonths) ? parsed.loadedMonths : [],
         lastSyncedAt: parsed.lastSyncedAt,
@@ -88,6 +92,7 @@ export function loadPersistedData(): PersistedData {
     mealsByMonth: {},
     daily: [],
     foods: [],
+    recipes: [],
     goals: [],
     loadedMonths: [],
   };
@@ -110,6 +115,7 @@ export function loadDirty(): DirtyState {
         months: Array.isArray(parsed.months) ? parsed.months : [],
         daily: Boolean(parsed.daily),
         foods: Boolean(parsed.foods),
+        recipes: Boolean(parsed.recipes),
         goals: Boolean(parsed.goals),
       };
     }

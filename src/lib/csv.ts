@@ -7,6 +7,8 @@ import {
   MEAL_SLOT_ORDER,
   MealEntry,
   MealSlot,
+  RecipeIngredient,
+  RecipeItem,
 } from '../types';
 
 /**
@@ -326,6 +328,119 @@ export function parseFoodsCsv(csv: string): FoodItem[] {
   return out.sort((a, b) => a.name.localeCompare(b.name, 'es'));
 }
 
+// ---------- COMPOSITE MEALS / RECIPES (data/recipes.csv) ----------
+export const RECIPES_HEADER = 'id,name,servings,kcal,p,c,f,items';
+
+export function computeRecipePerServing(
+  items: RecipeIngredient[],
+  servings = 1
+): MacroTotals {
+  const safeServings = Math.max(0.1, Number.isFinite(servings) ? servings : 1);
+  let kcal = 0;
+  let p = 0;
+  let c = 0;
+  let f = 0;
+  for (const it of items) {
+    kcal += it.kcal;
+    p += it.p;
+    c += it.c;
+    f += it.f;
+  }
+  return {
+    kcal: Math.round(kcal / safeServings),
+    p: round1(p / safeServings),
+    c: round1(c / safeServings),
+    f: round1(f / safeServings),
+  };
+}
+
+function sanitizeTokenPart(raw: string): string {
+  return raw.replace(/[|;\r\n]/g, ' ').trim();
+}
+
+function serializeIngredients(items: RecipeIngredient[]): string {
+  return items
+    .map((it) =>
+      [
+        sanitizeTokenPart(it.foodId || ''),
+        sanitizeTokenPart(it.name),
+        fmtNum(it.amount),
+        it.unit,
+        fmtKcal(it.kcal),
+        fmtNum(it.p),
+        fmtNum(it.c),
+        fmtNum(it.f),
+      ].join('|')
+    )
+    .join(';');
+}
+
+function parseIngredients(raw: string | undefined): RecipeIngredient[] {
+  if (!raw || !raw.trim()) return [];
+  const parts = raw.split(';').filter((s) => s.trim().length > 0);
+  const out: RecipeIngredient[] = [];
+  for (const part of parts) {
+    const segs = part.split('|');
+    const name = (segs[1] || '').trim();
+    if (!name) continue;
+    out.push({
+      foodId: (segs[0] || '').trim() || undefined,
+      name,
+      amount: Math.max(0, toNum(segs[2], 1)),
+      unit: normalizeUnit(segs[3]),
+      kcal: Math.round(toNum(segs[4])),
+      p: round1(toNum(segs[5])),
+      c: round1(toNum(segs[6])),
+      f: round1(toNum(segs[7])),
+    });
+  }
+  return out;
+}
+
+export function serializeRecipesCsv(recipes: RecipeItem[]): string {
+  const sorted = [...recipes].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  const lines = [RECIPES_HEADER];
+  for (const r of sorted) {
+    lines.push(
+      [
+        escapeCsvField(r.id),
+        escapeCsvField(r.name),
+        fmtNum(r.servings),
+        fmtKcal(r.kcal),
+        fmtNum(r.p),
+        fmtNum(r.c),
+        fmtNum(r.f),
+        escapeCsvField(serializeIngredients(r.items)),
+      ].join(',')
+    );
+  }
+  return lines.join('\n') + '\n';
+}
+
+export function parseRecipesCsv(csv: string): RecipeItem[] {
+  const rows = parseCsvRows(csv);
+  if (rows.length <= 1) return [];
+  const out: RecipeItem[] = [];
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r];
+    const name = (row[1] || '').trim();
+    if (!name) continue;
+    const servings = Math.max(0.1, toNum(row[2], 1));
+    const items = parseIngredients(row[7]);
+    out.push({
+      id: (row[0] || '').trim() || shortId('r'),
+      name,
+      servings,
+      kcal: Math.round(toNum(row[3])),
+      p: round1(toNum(row[4])),
+      c: round1(toNum(row[5])),
+      f: round1(toNum(row[6])),
+      items,
+    });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+}
+
 // ---------- GOALS HISTORY (data/goals.csv) ----------
 export const GOALS_HEADER = 'from,kcal,p,c,f';
 
@@ -401,6 +516,7 @@ Compact CSV structure designed for low-token LLM analysis.
 - \`${basePath}/YYYY-MM.csv\`: Monthly partitioned meal logs (\`id,date,time,meal,name,qty,kcal,p,c,f\`). Read only the specific month(s) needed for detailed inspection.
 - \`${basePath}/goals.csv\`: Historical daily macro targets by effective date (\`from,kcal,p,c,f\`).
 - \`${basePath}/foods.csv\`: Reusable food catalog (\`id,name,unit,ref,kcal,p,c,f,barcode\`).
+- \`${basePath}/recipes.csv\`: Saved composite meals/recipes (\`id,name,servings,kcal,p,c,f,items\`). Macros are per serving; \`items\` encodes \`foodId|name|amount|unit|kcal|p|c|f\` separated by \`;\`.
 
 ## Conventions
 - \`meal\`: \`B\`=Breakfast, \`L\`=Lunch, \`D\`=Dinner, \`S\`=Snack

@@ -1,15 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import {
+  BookmarkPlus,
   Calendar,
+  ChefHat,
   ChevronLeft,
   ChevronRight,
   Copy,
   Plus,
   Sparkles,
   Trash2,
-  BookmarkPlus,
 } from 'lucide-react';
-import { MEAL_SLOTS, MealEntry, MealSlot } from '../types';
+import { MEAL_SLOTS, MealEntry, MealSlot, RecipeIngredient } from '../types';
 import { useApp } from '../context/AppContext';
 import {
   addDays,
@@ -21,6 +22,7 @@ import {
 } from '../lib/date';
 import { fmtKcal, fmtNum, sumMacros } from '../lib/csv';
 import { MacroSummaryCard } from './MacroSummaryCard';
+import { RecipeBuilderModal } from './RecipeBuilderModal';
 
 interface TodayViewProps {
   onAddForSlot: (slot: MealSlot) => void;
@@ -46,6 +48,10 @@ export const TodayView: React.FC<TodayViewProps> = ({ onAddForSlot, onEditMeal, 
   const [copyModalOpen, setCopyModalOpen] = useState(false);
   const [copySourceDate, setCopySourceDate] = useState(() => addDays(selectedDate, -1));
   const [copySlotFilter, setCopySlotFilter] = useState<MealSlot | 'ALL'>('ALL');
+  const [comboDraft, setComboDraft] = useState<{
+    name: string;
+    items: RecipeIngredient[];
+  } | null>(null);
 
   const todayISO = getTodayISO();
   const meals = getMealsForDate(selectedDate);
@@ -275,14 +281,48 @@ export const TodayView: React.FC<TodayViewProps> = ({ onAddForSlot, onEditMeal, 
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onAddForSlot(slot.code)}
-                  className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/25 active:scale-95 transition"
-                  aria-label={`Añadir a ${slot.label}`}
-                >
-                  <Plus className="h-4 w-4" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {slotMeals.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const mapped: RecipeIngredient[] = slotMeals.map((m) => {
+                          const qtyMatch = m.qty.trim().match(/^(\d+(?:[.,]\d+)?)\s*(g|ml|u)?$/i);
+                          const amount = qtyMatch ? Number(qtyMatch[1].replace(',', '.')) || 1 : 1;
+                          const unitRaw = (qtyMatch?.[2] || 'u').toLowerCase();
+                          const unit = unitRaw === 'g' || unitRaw === 'ml' ? unitRaw : 'u';
+                          return {
+                            name: m.name,
+                            amount,
+                            unit,
+                            kcal: m.kcal,
+                            p: m.p,
+                            c: m.c,
+                            f: m.f,
+                          };
+                        });
+                        setComboDraft({
+                          name: `${slot.label} habitual`,
+                          items: mapped,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 ring-1 ring-slate-700 active:scale-95 transition"
+                      title="Guardar todos los alimentos de esta toma como una comida compuesta"
+                    >
+                      <ChefHat className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>Guardar combo</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => onAddForSlot(slot.code)}
+                    className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/25 active:scale-95 transition"
+                    aria-label={`Añadir a ${slot.label}`}
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
 
               {slotMeals.length === 0 ? (
@@ -444,6 +484,14 @@ export const TodayView: React.FC<TodayViewProps> = ({ onAddForSlot, onEditMeal, 
           </form>
         </div>
       )}
+      {/* Save Slot as Composite Meal Modal */}
+      <RecipeBuilderModal
+        open={Boolean(comboDraft)}
+        onClose={() => setComboDraft(null)}
+        initialName={comboDraft?.name || ''}
+        initialItems={comboDraft?.items}
+        onToast={onToast}
+      />
     </div>
   );
 };

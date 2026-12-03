@@ -6,20 +6,27 @@ import {
   GoalEntry,
   MealEntry,
   MealSlot,
+  RecipeIngredient,
+  RecipeItem,
   SyncStatus,
 } from '../types';
 import {
+  computeRecipePerServing,
   DEFAULT_GOAL,
+  fmtNum,
   generateDataRepoReadme,
   getGoalForDate,
   parseDailyCsv,
   parseFoodsCsv,
   parseGoalsCsv,
   parseMealsCsv,
+  parseRecipesCsv,
+  round1,
   serializeDailyCsv,
   serializeFoodsCsv,
   serializeGoalsCsv,
   serializeMealsCsv,
+  serializeRecipesCsv,
   shortId,
   sortMeals,
   summarizeMealsForDate,
@@ -57,6 +64,7 @@ interface AppContextValue {
   mealsByMonth: Record<string, MealEntry[]>;
   daily: DailySummary[];
   foods: FoodItem[];
+  recipes: RecipeItem[];
   goals: GoalEntry[];
   selectedDate: string;
   setSelectedDate: (dateISO: string) => void;
@@ -70,6 +78,17 @@ interface AppContextValue {
   addFood: (food: Omit<FoodItem, 'id'>) => FoodItem;
   updateFood: (food: FoodItem) => void;
   deleteFood: (id: string) => void;
+  addRecipe: (input: { name: string; servings: number; items: RecipeIngredient[] }) => RecipeItem;
+  updateRecipe: (recipe: RecipeItem) => void;
+  deleteRecipe: (id: string) => void;
+  logRecipeToDate: (opts: {
+    recipe: RecipeItem;
+    servingsCount: number;
+    dateISO: string;
+    time: string;
+    slot: MealSlot;
+    asSeparateItems?: boolean;
+  }) => number;
   saveGoal: (goal: GoalEntry) => void;
   deleteGoal: (fromDate: string) => void;
   updateConfig: (cfg: GitHubConfig) => void;
@@ -156,6 +175,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         months: nextMonths,
         daily: patch.daily ?? prev.daily,
         foods: patch.foods ?? prev.foods,
+        recipes: patch.recipes ?? prev.recipes,
         goals: patch.goals ?? prev.goals,
       };
     });
@@ -209,6 +229,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const path = getDataPath(cfg, 'foods.csv');
         const csv = serializeFoodsCsv(currentData.foods);
         const newSha = await putRepoFile(cfg, path, csv, 'chore(foods): update food catalog', nextShas[path]);
+        if (newSha) nextShas[path] = newSha;
+      }
+
+      // 3b. Push recipes.csv
+      if (currentDirty.recipes) {
+        const path = getDataPath(cfg, 'recipes.csv');
+        const csv = serializeRecipesCsv(currentData.recipes);
+        const newSha = await putRepoFile(cfg, path, csv, 'chore(recipes): update composite meals', nextShas[path]);
         if (newSha) nextShas[path] = newSha;
       }
 
@@ -313,12 +341,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const monthKey = targetMonth || getMonthKey(selectedDate);
       const dailyPath = getDataPath(cfg, 'daily.csv');
       const foodsPath = getDataPath(cfg, 'foods.csv');
+      const recipesPath = getDataPath(cfg, 'recipes.csv');
       const goalsPath = getDataPath(cfg, 'goals.csv');
       const monthPath = getDataPath(cfg, `${monthKey}.csv`);
 
-      const [dailyRes, foodsRes, goalsRes, monthRes] = await Promise.all([
+      const [dailyRes, foodsRes, recipesRes, goalsRes, monthRes] = await Promise.all([
         getRepoFile(cfg, dailyPath),
         getRepoFile(cfg, foodsPath),
+        getRepoFile(cfg, recipesPath),
         getRepoFile(cfg, goalsPath),
         getRepoFile(cfg, monthPath),
       ]);
@@ -326,11 +356,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const nextShas: Record<string, string> = { ...shasRef.current };
       if (dailyRes.sha) nextShas[dailyPath] = dailyRes.sha;
       if (foodsRes.sha) nextShas[foodsPath] = foodsRes.sha;
+      if (recipesRes.sha) nextShas[recipesPath] = recipesRes.sha;
       if (goalsRes.sha) nextShas[goalsPath] = goalsRes.sha;
       if (monthRes.sha) nextShas[monthPath] = monthRes.sha;
 
       const parsedDaily = dailyRes.exists ? parseDailyCsv(dailyRes.content) : [];
       const parsedFoods = foodsRes.exists ? parseFoodsCsv(foodsRes.content) : [];
+      const parsedRecipes = recipesRes.exists ? parseRecipesCsv(recipesRes.content) : [];
       const parsedGoals = goalsRes.exists ? parseGoalsCsv(goalsRes.content) : [];
       const parsedMonth = monthRes.exists ? parseMealsCsv(monthRes.content) : [];
 
@@ -340,6 +372,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev,
         daily: dailyRes.exists ? parsedDaily : prev.daily,
         foods: foodsRes.exists ? parsedFoods : prev.foods,
+        recipes: recipesRes.exists ? parsedRecipes : prev.recipes,
         goals: parsedGoals.length > 0 ? parsedGoals : prev.goals.length > 0 ? prev.goals : [{ ...DEFAULT_GOAL, from: getTodayISO() }],
         mealsByMonth: {
           ...prev.mealsByMonth,
@@ -556,6 +589,119 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [markDirty]
   );
 
+  const addRecipe = useCallback(
+    (input: { name: string; servings: number; items: RecipeIngredient[] }): RecipeItem => {
+      const servings = Math.max(0.1, input.servings || 1);
+      const macros = computeRecipePerServing(input.items, servings);
+      const created: RecipeItem = {
+        id: shortId('r'),
+        name: input.name.trim(),
+        servings,
+        ...macros,
+        items: input.items,
+      };
+      setData((prev) => ({
+        ...prev,
+        recipes: [...prev.recipes, created].sort((a, b) => a.name.localeCompare(b.name, 'es')),
+      }));
+      markDirty({ recipes: true });
+      return created;
+    },
+    [markDirty]
+  );
+
+  const updateRecipe = useCallback(
+    (recipe: RecipeItem): void => {
+      const servings = Math.max(0.1, recipe.servings || 1);
+      const macros = computeRecipePerServing(recipe.items, servings);
+      const normalized: RecipeItem = {
+        ...recipe,
+        name: recipe.name.trim(),
+        servings,
+        ...macros,
+      };
+      setData((prev) => ({
+        ...prev,
+        recipes: prev.recipes
+          .map((r) => (r.id === normalized.id ? normalized : r))
+          .sort((a, b) => a.name.localeCompare(b.name, 'es')),
+      }));
+      markDirty({ recipes: true });
+    },
+    [markDirty]
+  );
+
+  const deleteRecipe = useCallback(
+    (id: string): void => {
+      setData((prev) => ({
+        ...prev,
+        recipes: prev.recipes.filter((r) => r.id !== id),
+      }));
+      markDirty({ recipes: true });
+    },
+    [markDirty]
+  );
+
+  const logRecipeToDate = useCallback(
+    (opts: {
+      recipe: RecipeItem;
+      servingsCount: number;
+      dateISO: string;
+      time: string;
+      slot: MealSlot;
+      asSeparateItems?: boolean;
+    }): number => {
+      const count = Math.max(0.1, opts.servingsCount || 1);
+      const mk = getMonthKey(opts.dateISO);
+      let newEntries: MealEntry[] = [];
+
+      if (opts.asSeparateItems && opts.recipe.items.length > 0) {
+        const scale = count / (opts.recipe.servings || 1);
+        newEntries = opts.recipe.items.map((it) => ({
+          id: shortId('m'),
+          date: opts.dateISO,
+          time: opts.time,
+          meal: opts.slot,
+          name: it.name,
+          qty: `${fmtNum(it.amount * scale)}${it.unit}`,
+          kcal: Math.round(it.kcal * scale),
+          p: round1(it.p * scale),
+          c: round1(it.c * scale),
+          f: round1(it.f * scale),
+        }));
+      } else {
+        newEntries = [
+          {
+            id: shortId('m'),
+            date: opts.dateISO,
+            time: opts.time,
+            meal: opts.slot,
+            name: opts.recipe.name,
+            qty: `${fmtNum(count)}u`,
+            kcal: Math.round(opts.recipe.kcal * count),
+            p: round1(opts.recipe.p * count),
+            c: round1(opts.recipe.c * count),
+            f: round1(opts.recipe.f * count),
+          },
+        ];
+      }
+
+      setData((prev) => {
+        const nextMonthMeals = sortMeals([...(prev.mealsByMonth[mk] || []), ...newEntries]);
+        const nextDaily = upsertDailySummary(prev.daily, opts.dateISO, nextMonthMeals);
+        return {
+          ...prev,
+          mealsByMonth: { ...prev.mealsByMonth, [mk]: nextMonthMeals },
+          daily: nextDaily,
+          loadedMonths: Array.from(new Set([...prev.loadedMonths, mk])),
+        };
+      });
+      markDirty({ month: mk, daily: true });
+      return newEntries.length;
+    },
+    [markDirty]
+  );
+
   const saveGoal = useCallback(
     (goal: GoalEntry): void => {
       setData((prev) => {
@@ -621,13 +767,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Check existing files in repo
         const goalsPath = getDataPath(effectiveCfg, 'goals.csv');
         const foodsPath = getDataPath(effectiveCfg, 'foods.csv');
+        const recipesPath = getDataPath(effectiveCfg, 'recipes.csv');
         const dailyPath = getDataPath(effectiveCfg, 'daily.csv');
         const currentMk = getMonthKey(getTodayISO());
         const monthPath = getDataPath(effectiveCfg, `${currentMk}.csv`);
 
-        const [goalsRemote, foodsRemote, dailyRemote, monthRemote] = await Promise.all([
+        const [goalsRemote, foodsRemote, recipesRemote, dailyRemote, monthRemote] = await Promise.all([
           getRepoFile(effectiveCfg, goalsPath),
           getRepoFile(effectiveCfg, foodsPath),
+          getRepoFile(effectiveCfg, recipesPath),
           getRepoFile(effectiveCfg, dailyPath),
           getRepoFile(effectiveCfg, monthPath),
         ]);
@@ -657,6 +805,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
           if (sha) nextShas[foodsPath] = sha;
           createdFiles.push(foodsPath);
+        }
+
+        if (!recipesRemote.exists && currentData.recipes.length > 0) {
+          const sha = await putRepoFile(
+            effectiveCfg,
+            recipesPath,
+            serializeRecipesCsv(currentData.recipes),
+            'chore(init): create recipes.csv'
+          );
+          if (sha) nextShas[recipesPath] = sha;
+          createdFiles.push(recipesPath);
         }
 
         if (!dailyRemote.exists && currentData.daily.length > 0) {
@@ -744,6 +903,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       mealsByMonth: data.mealsByMonth,
       daily: data.daily,
       foods: data.foods,
+      recipes: data.recipes,
       goals: data.goals,
       selectedDate,
       setSelectedDate,
@@ -757,6 +917,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addFood,
       updateFood,
       deleteFood,
+      addRecipe,
+      updateRecipe,
+      deleteRecipe,
+      logRecipeToDate,
       saveGoal,
       deleteGoal,
       updateConfig,
@@ -784,6 +948,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addFood,
       updateFood,
       deleteFood,
+      addRecipe,
+      updateRecipe,
+      deleteRecipe,
+      logRecipeToDate,
       saveGoal,
       deleteGoal,
       updateConfig,

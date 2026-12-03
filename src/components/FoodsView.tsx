@@ -1,21 +1,43 @@
 import React, { useMemo, useState } from 'react';
-import { Pencil, Plus, Search, Trash2, X, ScanBarcode, Calculator } from 'lucide-react';
-import { FoodItem, FoodUnit } from '../types';
+import {
+  Calculator,
+  ChefHat,
+  Pencil,
+  Plus,
+  ScanBarcode,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { FoodItem, FoodUnit, RecipeItem } from '../types';
 import { useApp } from '../context/AppContext';
 import { fmtKcal, fmtNum, round1 } from '../lib/csv';
 import { getDefaultMealSlotForTime, getNowTimeHHMM } from '../lib/date';
+import { RecipeBuilderModal } from './RecipeBuilderModal';
 
 interface FoodsViewProps {
   onToast: (msg: string) => void;
 }
 
 export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
-  const { foods, selectedDate, addFood, updateFood, deleteFood, addMeal } = useApp();
+  const {
+    foods,
+    recipes,
+    selectedDate,
+    addFood,
+    updateFood,
+    deleteFood,
+    deleteRecipe,
+    addMeal,
+    logRecipeToDate,
+  } = useApp();
 
+  const [section, setSection] = useState<'foods' | 'recipes'>('recipes');
   const [query, setQuery] = useState('');
+
+  // Single food modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<FoodItem | null>(null);
-
   const [name, setName] = useState('');
   const [unit, setUnit] = useState<FoodUnit>('g');
   const [ref, setRef] = useState('100');
@@ -25,7 +47,11 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
   const [f, setF] = useState('');
   const [barcode, setBarcode] = useState('');
 
-  const filtered = useMemo(() => {
+  // Composite meal builder modal state
+  const [recipeModalOpen, setRecipeModalOpen] = useState(false);
+  const [editingRecipe, setEditingRecipe] = useState<RecipeItem | null>(null);
+
+  const filteredFoods = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return foods;
     return foods.filter(
@@ -33,7 +59,17 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
     );
   }, [foods, query]);
 
-  const openNew = () => {
+  const filteredRecipes = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return recipes;
+    return recipes.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.items.some((it) => it.name.toLowerCase().includes(q))
+    );
+  }, [recipes, query]);
+
+  const openNewFood = () => {
     setEditing(null);
     setName('');
     setUnit('g');
@@ -46,7 +82,7 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
     setModalOpen(true);
   };
 
-  const openEdit = (item: FoodItem) => {
+  const openEditFood = (item: FoodItem) => {
     setEditing(item);
     setName(item.name);
     setUnit(item.unit);
@@ -64,7 +100,7 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
     return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmitFood = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
     const pVal = round1(num(p));
@@ -103,7 +139,7 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
     setModalOpen(false);
   };
 
-  const handleQuickAdd = (item: FoodItem) => {
+  const handleQuickAddFood = (item: FoodItem) => {
     addMeal({
       date: selectedDate,
       time: getNowTimeHHMM(),
@@ -118,102 +154,285 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
     onToast(`Añadido ${item.name} (${fmtNum(item.ref)}${item.unit})`);
   };
 
+  const handleQuickAddRecipe = (recipe: RecipeItem) => {
+    logRecipeToDate({
+      recipe,
+      servingsCount: 1,
+      dateISO: selectedDate,
+      time: getNowTimeHHMM(),
+      slot: getDefaultMealSlotForTime(),
+      asSeparateItems: false,
+    });
+    onToast(`Añadida comida: ${recipe.name}`);
+  };
+
   return (
     <div className="space-y-4">
+      {/* Header + Action */}
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-bold text-white">Alimentos favoritos</h2>
+          <h2 className="text-lg font-bold text-white">Biblioteca</h2>
           <p className="text-xs text-slate-400">
-            Catálogo reutilizable guardado en <code className="text-emerald-400">foods.csv</code>
+            {section === 'recipes' ? (
+              <>
+                Comidas compuestas en <code className="text-emerald-400">recipes.csv</code>
+              </>
+            ) : (
+              <>
+                Alimentos base en <code className="text-emerald-400">foods.csv</code>
+              </>
+            )}
           </p>
         </div>
         <button
           type="button"
-          onClick={openNew}
+          onClick={() => {
+            if (section === 'recipes') {
+              setEditingRecipe(null);
+              setRecipeModalOpen(true);
+            } else {
+              openNewFood();
+            }
+          }}
           className="inline-flex items-center gap-1.5 rounded-2xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 active:scale-95 transition"
         >
           <Plus className="h-4 w-4" />
-          Nuevo
+          {section === 'recipes' ? 'Nueva comida' : 'Nuevo alimento'}
         </button>
       </div>
 
+      {/* Segmented Switcher */}
+      <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-900 p-1 ring-1 ring-slate-800">
+        <button
+          type="button"
+          onClick={() => setSection('recipes')}
+          className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition ${
+            section === 'recipes'
+              ? 'bg-emerald-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <ChefHat className="h-3.5 w-3.5" />
+          <span>Comidas ({recipes.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('foods')}
+          className={`rounded-xl py-2 text-xs font-bold transition ${
+            section === 'foods'
+              ? 'bg-emerald-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          Alimentos ({foods.length})
+        </button>
+      </div>
+
+      {/* Search */}
       <div className="relative">
         <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
         <input
           type="text"
-          placeholder="Buscar por nombre o código de barras..."
+          placeholder={
+            section === 'recipes'
+              ? 'Buscar comida compuesta o ingrediente...'
+              : 'Buscar por nombre o código de barras...'
+          }
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           className="w-full rounded-2xl bg-slate-900 py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
         />
       </div>
 
-      {filtered.length === 0 ? (
-        <div className="rounded-3xl bg-slate-900/70 p-8 text-center ring-1 ring-slate-800">
-          <p className="text-sm font-semibold text-slate-300">
-            {foods.length === 0 ? 'Tu biblioteca está vacía' : 'Sin coincidencias'}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Guarda tus alimentos frecuentes para registrar comidas en 2 toques.
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-2.5">
-          {filtered.map((item) => (
-            <div
-              key={item.id}
-              className="flex items-center justify-between gap-3 rounded-2xl bg-slate-900/80 px-4 py-3 ring-1 ring-slate-800"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <p className="truncate text-sm font-semibold text-white">{item.name}</p>
-                  {item.barcode && <ScanBarcode className="h-3.5 w-3.5 shrink-0 text-slate-500" />}
-                </div>
-                <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
-                  {fmtNum(item.ref)}
-                  {item.unit} ·{' '}
-                  <span className="font-semibold text-emerald-400">{fmtKcal(item.kcal)} kcal</span>{' '}
-                  · <span className="text-sky-300">P {fmtNum(item.p)}</span> ·{' '}
-                  <span className="text-amber-300">C {fmtNum(item.c)}</span> ·{' '}
-                  <span className="text-rose-300">G {fmtNum(item.f)}</span>
+      {/* COMPOSITE MEALS LIST */}
+      {section === 'recipes' && (
+        <>
+          {filteredRecipes.length === 0 ? (
+            <div className="rounded-3xl bg-slate-900/70 p-8 text-center ring-1 ring-slate-800 space-y-3">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
+                <ChefHat className="h-6 w-6" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-slate-200">
+                  {recipes.length === 0
+                    ? 'Aún no tienes comidas compuestas'
+                    : 'Sin coincidencias'}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Combina varios alimentos bajo un mismo nombre (ej. "Desayuno proteico" o "Pollo
+                  con arroz") y regístralos en 1 toque.
                 </p>
               </div>
-
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => handleQuickAdd(item)}
-                  className="rounded-xl bg-emerald-500/15 px-2.5 py-1.5 text-xs font-bold text-emerald-400 ring-1 ring-emerald-500/25 active:scale-95"
-                  title="Añadir ración base al día seleccionado"
-                >
-                  + Añadir
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openEdit(item)}
-                  className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
-                  aria-label="Editar"
-                >
-                  <Pencil className="h-4 w-4" />
-                </button>
+              {recipes.length === 0 && (
                 <button
                   type="button"
                   onClick={() => {
-                    deleteFood(item.id);
-                    onToast('Alimento eliminado');
+                    setEditingRecipe(null);
+                    setRecipeModalOpen(true);
                   }}
-                  className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
-                  aria-label="Eliminar"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <Plus className="h-4 w-4" />
+                  Crear mi primera comida
                 </button>
-              </div>
+              )}
             </div>
-          ))}
-        </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredRecipes.map((r) => (
+                <div
+                  key={r.id}
+                  className="rounded-2xl bg-slate-900/85 p-3.5 ring-1 ring-slate-800 space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold text-white">{r.name}</p>
+                      <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
+                        <span className="font-semibold text-emerald-400">
+                          {fmtKcal(r.kcal)} kcal
+                        </span>{' '}
+                        · <span className="text-sky-300">P {fmtNum(r.p)}g</span> ·{' '}
+                        <span className="text-amber-300">C {fmtNum(r.c)}g</span> ·{' '}
+                        <span className="text-rose-300">G {fmtNum(r.f)}g</span>
+                        {r.servings !== 1 && (
+                          <span className="ml-1 text-[10px] text-slate-500">
+                            (por ración · {fmtNum(r.servings)} rac.)
+                          </span>
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleQuickAddRecipe(r)}
+                        className="rounded-xl bg-emerald-500/15 px-2.5 py-1.5 text-xs font-bold text-emerald-400 ring-1 ring-emerald-500/25 active:scale-95"
+                        title="Añadir 1 ración al día seleccionado"
+                      >
+                        + Añadir
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingRecipe(r);
+                          setRecipeModalOpen(true);
+                        }}
+                        className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                        aria-label="Editar comida"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          deleteRecipe(r.id);
+                          onToast('Comida compuesta eliminada');
+                        }}
+                        className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                        aria-label="Eliminar comida"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Ingredient pills */}
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {r.items.map((it, idx) => (
+                      <span
+                        key={`${it.name}-${idx}`}
+                        className="rounded-lg bg-slate-950 px-2 py-0.5 text-[11px] text-slate-400 ring-1 ring-slate-800"
+                      >
+                        {it.name}{' '}
+                        <span className="text-slate-500">
+                          ({fmtNum(it.amount)}
+                          {it.unit})
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
       )}
 
-      {/* Create / Edit Modal */}
+      {/* INDIVIDUAL FOODS LIST */}
+      {section === 'foods' && (
+        <>
+          {filteredFoods.length === 0 ? (
+            <div className="rounded-3xl bg-slate-900/70 p-8 text-center ring-1 ring-slate-800">
+              <p className="text-sm font-semibold text-slate-300">
+                {foods.length === 0 ? 'Tu biblioteca está vacía' : 'Sin coincidencias'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Guarda tus alimentos frecuentes para registrar comidas en 2 toques.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredFoods.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-3 rounded-2xl bg-slate-900/80 px-4 py-3 ring-1 ring-slate-800"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="truncate text-sm font-semibold text-white">{item.name}</p>
+                      {item.barcode && (
+                        <ScanBarcode className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
+                      {fmtNum(item.ref)}
+                      {item.unit} ·{' '}
+                      <span className="font-semibold text-emerald-400">
+                        {fmtKcal(item.kcal)} kcal
+                      </span>{' '}
+                      · <span className="text-sky-300">P {fmtNum(item.p)}</span> ·{' '}
+                      <span className="text-amber-300">C {fmtNum(item.c)}</span> ·{' '}
+                      <span className="text-rose-300">G {fmtNum(item.f)}</span>
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleQuickAddFood(item)}
+                      className="rounded-xl bg-emerald-500/15 px-2.5 py-1.5 text-xs font-bold text-emerald-400 ring-1 ring-emerald-500/25 active:scale-95"
+                      title="Añadir ración base al día seleccionado"
+                    >
+                      + Añadir
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditFood(item)}
+                      className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                      aria-label="Editar"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        deleteFood(item.id);
+                        onToast('Alimento eliminado');
+                      }}
+                      className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+                      aria-label="Eliminar"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Create / Edit Single Food Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-xs">
           <div className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-slate-900 ring-1 ring-slate-800 shadow-2xl overflow-hidden">
@@ -230,7 +449,7 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-3.5 p-4 safe-bottom">
+            <form onSubmit={handleSubmitFood} className="space-y-3.5 p-4 safe-bottom">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-400">Nombre *</label>
                 <input
@@ -298,7 +517,9 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-amber-300">Carbos (g)</label>
+                  <label className="mb-1 block text-xs font-medium text-amber-300">
+                    Carbos (g)
+                  </label>
                   <input
                     type="number"
                     step="0.1"
@@ -373,6 +594,14 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
           </div>
         </div>
       )}
+
+      {/* Composite Meal Builder Modal */}
+      <RecipeBuilderModal
+        open={recipeModalOpen}
+        onClose={() => setRecipeModalOpen(false)}
+        editingRecipe={editingRecipe}
+        onToast={onToast}
+      />
     </div>
   );
 };

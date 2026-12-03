@@ -3,24 +3,34 @@ import {
   Bookmark,
   Calculator,
   Check,
+  ChefHat,
   Loader2,
+  Plus,
   ScanBarcode,
   Search,
   Star,
   Utensils,
   X,
 } from 'lucide-react';
-import { FoodItem, MEAL_SLOTS, MealEntry, MealSlot, OpenFoodFactsProduct } from '../types';
+import {
+  FoodItem,
+  MEAL_SLOTS,
+  MealEntry,
+  MealSlot,
+  OpenFoodFactsProduct,
+  RecipeItem,
+} from '../types';
 import { useApp } from '../context/AppContext';
 import { fmtKcal, fmtNum, round1 } from '../lib/csv';
 import { getDefaultMealSlotForTime, getNowTimeHHMM } from '../lib/date';
 import { fetchProductByBarcode, searchProductsByName } from '../lib/openFoodFacts';
+import { RecipeBuilderModal } from './RecipeBuilderModal';
 
 const BarcodeScanner = lazy(() =>
   import('./BarcodeScanner').then((m) => ({ default: m.BarcodeScanner }))
 );
 
-type SheetMode = 'manual' | 'favorites' | 'scanner';
+type SheetMode = 'manual' | 'recipes' | 'favorites' | 'scanner';
 
 interface AddMealSheetProps {
   open: boolean;
@@ -39,7 +49,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   initialMode = 'manual',
   onToast,
 }) => {
-  const { selectedDate, foods, addMeal, updateMeal, addFood } = useApp();
+  const { selectedDate, foods, recipes, addMeal, updateMeal, addFood, logRecipeToDate } = useApp();
 
   const [mode, setMode] = useState<SheetMode>(initialMode);
   const [slot, setSlot] = useState<MealSlot>(defaultSlot || getDefaultMealSlotForTime());
@@ -53,6 +63,13 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   const [c, setC] = useState('');
   const [f, setF] = useState('');
   const [saveAsFavorite, setSaveAsFavorite] = useState(false);
+
+  // Composite meals (recipes) state
+  const [recipeQuery, setRecipeQuery] = useState('');
+  const [selectedRecipe, setSelectedRecipe] = useState<RecipeItem | null>(null);
+  const [recipeServings, setRecipeServings] = useState('1');
+  const [logAsSeparate, setLogAsSeparate] = useState(false);
+  const [recipeBuilderOpen, setRecipeBuilderOpen] = useState(false);
 
   // Favorites state
   const [favQuery, setFavQuery] = useState('');
@@ -94,11 +111,25 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       setSaveAsFavorite(false);
       setSelectedFood(null);
       setFavQuery('');
+      setSelectedRecipe(null);
+      setRecipeQuery('');
+      setRecipeServings('1');
+      setLogAsSeparate(false);
       setPickedOff(null);
       setOffError(null);
       setOffResults([]);
     }
   }, [open, editingMeal, defaultSlot, initialMode]);
+
+  const filteredRecipes = useMemo(() => {
+    const q = recipeQuery.trim().toLowerCase();
+    if (!q) return recipes;
+    return recipes.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.items.some((it) => it.name.toLowerCase().includes(q))
+    );
+  }, [recipes, recipeQuery]);
 
   const filteredFoods = useMemo(() => {
     const q = favQuery.trim().toLowerCase();
@@ -296,6 +327,39 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     onClose();
   };
 
+  const handleLogRecipe = () => {
+    if (!selectedRecipe) return;
+    const count = parseNumInput(recipeServings);
+    if (count <= 0) return;
+
+    const addedCount = logRecipeToDate({
+      recipe: selectedRecipe,
+      servingsCount: count,
+      dateISO: selectedDate,
+      time: time || getNowTimeHHMM(),
+      slot,
+      asSeparateItems: logAsSeparate,
+    });
+    onToast(
+      logAsSeparate
+        ? `Añadidos ${addedCount} ingredientes de "${selectedRecipe.name}"`
+        : `Añadida comida: ${selectedRecipe.name}`
+    );
+    onClose();
+  };
+
+  const recipePreview = selectedRecipe
+    ? (() => {
+        const count = parseNumInput(recipeServings);
+        return {
+          kcal: Math.round(selectedRecipe.kcal * count),
+          p: round1(selectedRecipe.p * count),
+          c: round1(selectedRecipe.c * count),
+          f: round1(selectedRecipe.f * count),
+        };
+      })()
+    : null;
+
   const favPreview = selectedFood
     ? (() => {
         const amt = parseNumInput(favAmount);
@@ -342,11 +406,12 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
 
         {/* Mode Tabs (hidden while editing an existing entry) */}
         {!editingMeal && (
-          <div className="grid grid-cols-3 gap-1.5 border-b border-slate-800/80 bg-slate-950/60 p-2">
+          <div className="grid grid-cols-4 gap-1 border-b border-slate-800/80 bg-slate-950/60 p-2">
             {(
               [
                 { id: 'manual', label: 'Manual', icon: Utensils },
-                { id: 'favorites', label: `Favoritos (${foods.length})`, icon: Star },
+                { id: 'recipes', label: 'Comidas', icon: ChefHat },
+                { id: 'favorites', label: 'Alimentos', icon: Star },
                 { id: 'scanner', label: 'Escáner', icon: ScanBarcode },
               ] as const
             ).map(({ id, label, icon: Icon }) => (
@@ -354,7 +419,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setMode(id)}
-                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition ${
+                className={`flex flex-col sm:flex-row items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-semibold transition ${
                   mode === id
                     ? 'bg-emerald-500 text-slate-950 shadow'
                     : 'text-slate-400 hover:text-slate-200'
@@ -515,6 +580,201 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                 {editingMeal ? 'Guardar cambios' : 'Añadir al diario'}
               </button>
             </form>
+          )}
+
+          {/* ---------- COMPOSITE MEALS (RECIPES) ---------- */}
+          {mode === 'recipes' && (
+            <div className="space-y-3">
+              {!selectedRecipe ? (
+                <>
+                  <div className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                      <input
+                        type="text"
+                        placeholder="Buscar comida compuesta..."
+                        value={recipeQuery}
+                        onChange={(e) => setRecipeQuery(e.target.value)}
+                        className="w-full rounded-xl bg-slate-950 py-2.5 pl-9 pr-3 text-sm text-white placeholder-slate-500 ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setRecipeBuilderOpen(true)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-500/15 px-3 text-xs font-bold text-emerald-400 ring-1 ring-emerald-500/30 active:scale-95"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Crear
+                    </button>
+                  </div>
+
+                  {filteredRecipes.length === 0 ? (
+                    <div className="rounded-2xl bg-slate-950/60 p-6 text-center ring-1 ring-slate-800/80 space-y-2.5">
+                      <p className="text-sm font-medium text-slate-300">
+                        {recipes.length === 0
+                          ? 'Aún no has creado comidas compuestas.'
+                          : 'Ninguna comida coincide con la búsqueda.'}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Crea una combinando varios alimentos con tu propio nombre para registrarla
+                        en 1 toque.
+                      </p>
+                      {recipes.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setRecipeBuilderOpen(true)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950"
+                        >
+                          <ChefHat className="h-4 w-4" />
+                          Crear comida compuesta
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {filteredRecipes.map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedRecipe(r);
+                            setRecipeServings('1');
+                            setLogAsSeparate(false);
+                          }}
+                          className="flex w-full items-start justify-between gap-2 rounded-2xl bg-slate-950/80 px-3.5 py-3 text-left ring-1 ring-slate-800 hover:ring-emerald-500/50 active:scale-[0.99] transition"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-white">{r.name}</p>
+                            <p className="mt-0.5 text-xs text-slate-400">
+                              1 ración · P {fmtNum(r.p)}g · C {fmtNum(r.c)}g · G {fmtNum(r.f)}g
+                            </p>
+                            <p className="mt-1 truncate text-[11px] text-slate-500">
+                              {r.items.map((it) => it.name).join(' · ')}
+                            </p>
+                          </div>
+                          <span className="shrink-0 rounded-lg bg-slate-800 px-2.5 py-1 text-xs font-bold text-emerald-400 tabular-nums">
+                            {fmtKcal(r.kcal)} kcal
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-2xl bg-slate-950 p-3.5 ring-1 ring-slate-800 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold text-white">{selectedRecipe.name}</p>
+                        <p className="text-xs text-slate-400">
+                          {selectedRecipe.items.length} ingredientes · {fmtKcal(selectedRecipe.kcal)}{' '}
+                          kcal / ración
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRecipe(null)}
+                        className="text-xs font-medium text-emerald-400"
+                      >
+                        Cambiar
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {selectedRecipe.items.map((it, idx) => (
+                        <span
+                          key={`${it.name}-${idx}`}
+                          className="rounded-md bg-slate-900 px-2 py-0.5 text-[11px] text-slate-400"
+                        >
+                          {it.name} ({fmtNum(it.amount)}
+                          {it.unit})
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-slate-400">
+                      Número de raciones
+                    </label>
+                    <input
+                      type="number"
+                      step="0.25"
+                      min="0.25"
+                      inputMode="decimal"
+                      value={recipeServings}
+                      onChange={(e) => setRecipeServings(e.target.value)}
+                      className="w-full rounded-xl bg-slate-950 px-3.5 py-3 text-lg font-bold text-white ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
+                    />
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {[0.5, 1, 1.5, 2].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setRecipeServings(String(preset))}
+                          className={`rounded-lg px-3 py-1 text-xs font-semibold ${
+                            Number(recipeServings) === preset
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {preset} {preset === 1 ? 'ración' : 'raciones'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {recipePreview && (
+                    <div className="grid grid-cols-4 gap-2 rounded-2xl bg-slate-950/90 p-3 text-center ring-1 ring-slate-800">
+                      <div>
+                        <p className="text-[10px] uppercase text-slate-500">Kcal</p>
+                        <p className="text-base font-bold text-emerald-400 tabular-nums">
+                          {fmtKcal(recipePreview.kcal)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] uppercase text-slate-500">Prot</p>
+                        <p className="text-base font-bold text-sky-300 tabular-nums">
+                          {fmtNum(recipePreview.p)}g
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] uppercase text-slate-500">Carbos</p>
+                        <p className="text-base font-bold text-amber-300 tabular-nums">
+                          {fmtNum(recipePreview.c)}g
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] uppercase text-slate-500">Grasas</p>
+                        <p className="text-base font-bold text-rose-300 tabular-nums">
+                          {fmtNum(recipePreview.f)}g
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  <label className="flex items-center gap-2.5 rounded-xl bg-slate-950/80 px-3.5 py-2.5 ring-1 ring-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={logAsSeparate}
+                      onChange={(e) => setLogAsSeparate(e.target.checked)}
+                      className="h-4 w-4 rounded accent-emerald-500"
+                    />
+                    <span className="text-xs text-slate-300">
+                      Desglosar ingredientes por separado (sin marcar = 1 sola fila en el CSV)
+                    </span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={handleLogRecipe}
+                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 text-sm font-bold text-slate-950 active:scale-[0.98] transition"
+                  >
+                    <Check className="h-4 w-4" />
+                    Añadir al diario
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {/* ---------- FAVORITES ---------- */}
@@ -880,6 +1140,18 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
           )}
         </div>
       </div>
+
+      {/* Inline Composite Meal Builder */}
+      <RecipeBuilderModal
+        open={recipeBuilderOpen}
+        onClose={() => setRecipeBuilderOpen(false)}
+        onSaved={(created) => {
+          setSelectedRecipe(created);
+          setRecipeServings('1');
+          setMode('recipes');
+        }}
+        onToast={onToast}
+      />
     </div>
   );
 };

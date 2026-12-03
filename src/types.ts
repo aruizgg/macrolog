@@ -50,6 +50,28 @@ export interface FoodItem {
   barcode: string;
 }
 
+export interface RecipeIngredient {
+  foodId?: string;
+  name: string;
+  amount: number;
+  unit: FoodUnit;
+  kcal: number;
+  p: number;
+  c: number;
+  f: number;
+}
+
+export interface RecipeItem {
+  id: string;
+  name: string;
+  servings: number; // default 1
+  kcal: number; // per serving
+  p: number; // per serving
+  c: number; // per serving
+  f: number; // per serving
+  items: RecipeIngredient[];
+}
+
 export interface GoalEntry {
   from: string; // YYYY-MM-DD
   kcal: number;

@@ -25,6 +25,7 @@ import {
   serializeFoodsCsv,
   serializeGoalsCsv,
   serializeMealsCsv,
+  serializeRecipesCsv,
 } from '../lib/csv';
 import { getMonthKey, getTodayISO } from '../lib/date';
 import { hasDirtyChanges } from '../lib/storage';
@@ -33,7 +34,7 @@ interface SettingsViewProps {
   onToast: (msg: string) => void;
 }
 
-type CsvPreviewTab = 'daily' | 'month' | 'foods' | 'goals';
+type CsvPreviewTab = 'daily' | 'month' | 'foods' | 'recipes' | 'goals';
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ onToast }) => {
   const {
@@ -45,6 +46,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onToast }) => {
     dirty,
     daily,
     foods,
+    recipes,
     goals,
     mealsByMonth,
     selectedDate,
@@ -84,6 +86,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onToast }) => {
     const dailyCsv = serializeDailyCsv(daily);
     const monthCsv = serializeMealsCsv(mealsByMonth[currentMonthKey] || []);
     const foodsCsv = serializeFoodsCsv(foods);
+    const recipesCsv = serializeRecipesCsv(recipes);
     const goalsCsv = serializeGoalsCsv(goals);
     return {
       daily: { filename: 'daily.csv', content: dailyCsv, tokens: estimateTokens(dailyCsv) },
@@ -93,9 +96,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onToast }) => {
         tokens: estimateTokens(monthCsv),
       },
       foods: { filename: 'foods.csv', content: foodsCsv, tokens: estimateTokens(foodsCsv) },
+      recipes: {
+        filename: 'recipes.csv',
+        content: recipesCsv,
+        tokens: estimateTokens(recipesCsv),
+      },
       goals: { filename: 'goals.csv', content: goalsCsv, tokens: estimateTokens(goalsCsv) },
     };
-  }, [daily, mealsByMonth, currentMonthKey, foods, goals]);
+  }, [daily, mealsByMonth, currentMonthKey, foods, recipes, goals]);
 
   const handleConnectRepo = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -488,12 +496,13 @@ Dame:
           </div>
         </div>
 
-        <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-950 p-1">
+        <div className="grid grid-cols-5 gap-1 rounded-xl bg-slate-950 p-1">
           {(
             [
               { id: 'daily', label: 'daily' },
-              { id: 'month', label: currentMonthKey },
+              { id: 'month', label: currentMonthKey.slice(2) },
               { id: 'foods', label: 'foods' },
+              { id: 'recipes', label: 'recipes' },
               { id: 'goals', label: 'goals' },
             ] as const
           ).map((t) => (

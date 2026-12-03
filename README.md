@@ -11,6 +11,7 @@ App móvil progresiva (PWA) desplegable en **GitHub Pages** para registrar comid
   - `data/YYYY-MM.csv`: registro detallado particionado por mes (`id,date,time,meal,name,qty,kcal,p,c,f`). La IA solo lee el mes que necesitas inspeccionar.
   - `data/goals.csv`: histórico de objetivos diarios por fecha de entrada en vigor (`from,kcal,p,c,f`), sin repetir columnas en cada comida.
   - `data/foods.csv`: catálogo de alimentos favoritos reutilizables (`id,name,unit,ref,kcal,p,c,f,barcode`).
+  - `data/recipes.csv`: comidas compuestas / recetas con nombre propio formadas por múltiples alimentos (`id,name,servings,kcal,p,c,f,items`), registrables en 1 toque como una sola fila o desglosadas por ingredientes.
   - `README.md`: esquema ultra-compacto creado automáticamente al inicializar tu repo de datos.
 - **Registro rápido**:
   - Entrada manual con cálculo automático de kcal (`4P + 4C + 9G`).

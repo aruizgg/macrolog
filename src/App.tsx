@@ -17,7 +17,7 @@ const AppShell: React.FC = () => {
   const [tab, setTab] = useState<TabId>('today');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetSlot, setSheetSlot] = useState<MealSlot | undefined>(undefined);
-  const [sheetMode, setSheetMode] = useState<'manual' | 'favorites' | 'scanner'>('manual');
+  const [sheetMode, setSheetMode] = useState<'manual' | 'recipes' | 'favorites' | 'scanner'>('manual');
   const [editingMeal, setEditingMeal] = useState<MealEntry | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -31,7 +31,10 @@ const AppShell: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  const openQuickAdd = (slot?: MealSlot, mode: 'manual' | 'favorites' | 'scanner' = 'manual') => {
+  const openQuickAdd = (
+    slot?: MealSlot,
+    mode: 'manual' | 'recipes' | 'favorites' | 'scanner' = 'manual'
+  ) => {
     setEditingMeal(null);
     setSheetSlot(slot);
     setSheetMode(mode);

@@ -13,6 +13,7 @@ import { FoodItem, FoodUnit, RecipeItem } from '../types';
 import { useApp } from '../context/AppContext';
 import { fmtKcal, fmtNum, round1 } from '../lib/csv';
 import { getDefaultMealSlotForTime, getNowTimeHHMM } from '../lib/date';
+import { FoodSearchPanel, UnifiedFoodMatch } from './FoodSearchPanel';
 import { RecipeBuilderModal } from './RecipeBuilderModal';
 
 interface FoodsViewProps {
@@ -38,6 +39,7 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
   // Single food modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<FoodItem | null>(null);
+  const [showAutofillSearch, setShowAutofillSearch] = useState(false);
   const [name, setName] = useState('');
   const [unit, setUnit] = useState<FoodUnit>('g');
   const [ref, setRef] = useState('100');
@@ -71,6 +73,7 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
 
   const openNewFood = () => {
     setEditing(null);
+    setShowAutofillSearch(true);
     setName('');
     setUnit('g');
     setRef('100');
@@ -84,6 +87,7 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
 
   const openEditFood = (item: FoodItem) => {
     setEditing(item);
+    setShowAutofillSearch(false);
     setName(item.name);
     setUnit(item.unit);
     setRef(String(item.ref));
@@ -449,7 +453,44 @@ export const FoodsView: React.FC<FoodsViewProps> = ({ onToast }) => {
               </button>
             </div>
 
-            <form onSubmit={handleSubmitFood} className="space-y-3.5 p-4 safe-bottom">
+            <form onSubmit={handleSubmitFood} className="max-h-[82dvh] overflow-y-auto space-y-3.5 p-4 safe-bottom">
+              {!editing && (
+                <div className="rounded-2xl bg-slate-950/70 p-3 ring-1 ring-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-emerald-400">
+                      Autocompletar buscando por nombre
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAutofillSearch((v) => !v)}
+                      className="text-[11px] text-slate-400 hover:text-white"
+                    >
+                      {showAutofillSearch ? 'Ocultar' : 'Mostrar'}
+                    </button>
+                  </div>
+                  {showAutofillSearch && (
+                    <FoodSearchPanel
+                      foods={foods}
+                      includeFavorites={false}
+                      compact
+                      placeholder="Buscar alimento o marca para rellenar macros..."
+                      onSelect={(match: UnifiedFoodMatch) => {
+                        setName(match.name);
+                        setUnit(match.unit);
+                        setRef(String(match.ref));
+                        setKcal(String(match.kcal));
+                        setP(String(match.p));
+                        setC(String(match.c));
+                        setF(String(match.f));
+                        setBarcode(match.barcode);
+                        setShowAutofillSearch(false);
+                        onToast('Macros autocompletados');
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-400">Nombre *</label>
                 <input

@@ -8,36 +8,29 @@ import {
   Plus,
   ScanBarcode,
   Search,
-  Star,
   Utensils,
   X,
 } from 'lucide-react';
-import {
-  FoodItem,
-  MEAL_SLOTS,
-  MealEntry,
-  MealSlot,
-  OpenFoodFactsProduct,
-  RecipeItem,
-} from '../types';
+import { MEAL_SLOTS, MealEntry, MealSlot, RecipeItem } from '../types';
 import { useApp } from '../context/AppContext';
 import { fmtKcal, fmtNum, round1 } from '../lib/csv';
 import { getDefaultMealSlotForTime, getNowTimeHHMM } from '../lib/date';
-import { fetchProductByBarcode, searchProductsByName } from '../lib/openFoodFacts';
+import { fetchProductByBarcode } from '../lib/openFoodFacts';
+import { FoodSearchPanel, UnifiedFoodMatch } from './FoodSearchPanel';
 import { RecipeBuilderModal } from './RecipeBuilderModal';
 
 const BarcodeScanner = lazy(() =>
   import('./BarcodeScanner').then((m) => ({ default: m.BarcodeScanner }))
 );
 
-type SheetMode = 'manual' | 'recipes' | 'favorites' | 'scanner';
+export type AddMealSheetMode = 'search' | 'recipes' | 'scanner' | 'manual';
 
 interface AddMealSheetProps {
   open: boolean;
   onClose: () => void;
   defaultSlot?: MealSlot;
   editingMeal?: MealEntry | null;
-  initialMode?: SheetMode;
+  initialMode?: AddMealSheetMode;
   onToast: (msg: string) => void;
 }
 
@@ -46,14 +39,23 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   onClose,
   defaultSlot,
   editingMeal,
-  initialMode = 'manual',
+  initialMode = 'search',
   onToast,
 }) => {
   const { selectedDate, foods, recipes, addMeal, updateMeal, addFood, logRecipeToDate } = useApp();
 
-  const [mode, setMode] = useState<SheetMode>(initialMode);
+  const [mode, setMode] = useState<AddMealSheetMode>(initialMode);
   const [slot, setSlot] = useState<MealSlot>(defaultSlot || getDefaultMealSlotForTime());
   const [time, setTime] = useState<string>(getNowTimeHHMM());
+
+  // Unified search / scanned item selection
+  const [pickedMatch, setPickedMatch] = useState<UnifiedFoodMatch | null>(null);
+  const [pickedAmount, setPickedAmount] = useState('100');
+  const [saveMatchToFav, setSaveMatchToFav] = useState(true);
+
+  // Scanner state
+  const [scanLoading, setScanLoading] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
 
   // Manual form state
   const [name, setName] = useState('');
@@ -70,20 +72,6 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   const [recipeServings, setRecipeServings] = useState('1');
   const [logAsSeparate, setLogAsSeparate] = useState(false);
   const [recipeBuilderOpen, setRecipeBuilderOpen] = useState(false);
-
-  // Favorites state
-  const [favQuery, setFavQuery] = useState('');
-  const [selectedFood, setSelectedFood] = useState<FoodItem | null>(null);
-  const [favAmount, setFavAmount] = useState('100');
-
-  // Scanner / Open Food Facts state
-  const [offQuery, setOffQuery] = useState('');
-  const [offLoading, setOffLoading] = useState(false);
-  const [offError, setOffError] = useState<string | null>(null);
-  const [offResults, setOffResults] = useState<OpenFoodFactsProduct[]>([]);
-  const [pickedOff, setPickedOff] = useState<OpenFoodFactsProduct | null>(null);
-  const [offGrams, setOffGrams] = useState('100');
-  const [saveOffToFav, setSaveOffToFav] = useState(true);
 
   useEffect(() => {
     if (!open) return;
@@ -102,6 +90,11 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       setMode(initialMode);
       setSlot(defaultSlot || getDefaultMealSlotForTime());
       setTime(getNowTimeHHMM());
+      setPickedMatch(null);
+      setPickedAmount('100');
+      setSaveMatchToFav(true);
+      setScanLoading(false);
+      setScanError(null);
       setName('');
       setQty('');
       setKcal('');
@@ -109,15 +102,10 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       setC('');
       setF('');
       setSaveAsFavorite(false);
-      setSelectedFood(null);
-      setFavQuery('');
       setSelectedRecipe(null);
       setRecipeQuery('');
       setRecipeServings('1');
       setLogAsSeparate(false);
-      setPickedOff(null);
-      setOffError(null);
-      setOffResults([]);
     }
   }, [open, editingMeal, defaultSlot, initialMode]);
 
@@ -131,19 +119,111 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     );
   }, [recipes, recipeQuery]);
 
-  const filteredFoods = useMemo(() => {
-    const q = favQuery.trim().toLowerCase();
-    if (!q) return foods;
-    return foods.filter(
-      (item) => item.name.toLowerCase().includes(q) || item.barcode.includes(q)
-    );
-  }, [foods, favQuery]);
-
   if (!open) return null;
 
   const parseNumInput = (v: string) => {
     const n = Number(v.replace(',', '.'));
     return Number.isFinite(n) ? Math.max(0, n) : 0;
+  };
+
+  const handleSelectUnifiedMatch = (match: UnifiedFoodMatch) => {
+    setPickedMatch(match);
+    setPickedAmount(String(match.servingQty || match.ref));
+    setSaveMatchToFav(match.source === 'off');
+  };
+
+  const handleLogUnifiedMatch = () => {
+    if (!pickedMatch) return;
+    const amount = parseNumInput(pickedAmount);
+    if (amount <= 0) return;
+    const factor = amount / (pickedMatch.ref || 100);
+
+    addMeal({
+      date: selectedDate,
+      time: time || getNowTimeHHMM(),
+      meal: slot,
+      name: pickedMatch.name,
+      qty: `${fmtNum(amount)}${pickedMatch.unit}`,
+      kcal: Math.round(pickedMatch.kcal * factor),
+      p: round1(pickedMatch.p * factor),
+      c: round1(pickedMatch.c * factor),
+      f: round1(pickedMatch.f * factor),
+    });
+
+    if (pickedMatch.source !== 'favorite' && saveMatchToFav) {
+      const exists = foods.some(
+        (item) =>
+          (pickedMatch.barcode && item.barcode === pickedMatch.barcode) ||
+          item.name.toLowerCase() === pickedMatch.name.toLowerCase()
+      );
+      if (!exists) {
+        addFood({
+          name: pickedMatch.name,
+          unit: pickedMatch.unit,
+          ref: pickedMatch.ref,
+          kcal: pickedMatch.kcal,
+          p: pickedMatch.p,
+          c: pickedMatch.c,
+          f: pickedMatch.f,
+          barcode: pickedMatch.barcode,
+        });
+      }
+    }
+
+    onToast(`Añadido: ${pickedMatch.name}`);
+    onClose();
+  };
+
+  const handleBarcodeDetected = async (barcode: string) => {
+    setScanError(null);
+    setScanLoading(true);
+
+    const clean = barcode.replace(/\D/g, '');
+    const localMatch = foods.find((item) => item.barcode && item.barcode === clean);
+    if (localMatch) {
+      setScanLoading(false);
+      handleSelectUnifiedMatch({
+        source: 'favorite',
+        foodId: localMatch.id,
+        name: localMatch.name,
+        unit: localMatch.unit,
+        ref: localMatch.ref,
+        kcal: localMatch.kcal,
+        p: localMatch.p,
+        c: localMatch.c,
+        f: localMatch.f,
+        barcode: localMatch.barcode,
+      });
+      setMode('search');
+      onToast('Encontrado en tus favoritos');
+      return;
+    }
+
+    try {
+      const product = await fetchProductByBarcode(barcode);
+      if (!product) {
+        setScanError(`No se encontró el código ${barcode} en Open Food Facts.`);
+      } else {
+        handleSelectUnifiedMatch({
+          source: 'off',
+          name: product.name,
+          unit: 'g',
+          ref: 100,
+          kcal: product.kcal100,
+          p: product.p100,
+          c: product.c100,
+          f: product.f100,
+          barcode: product.barcode,
+          servingQty: product.servingQty,
+          imageUrl: product.imageUrl,
+        });
+        setMode('search');
+      }
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'Error consultando Open Food Facts');
+    } finally {
+      setScanLoading(false);
+    }
   };
 
   const handleAutoKcal = () => {
@@ -209,124 +289,6 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     onClose();
   };
 
-  const handlePickFavorite = (food: FoodItem) => {
-    setSelectedFood(food);
-    setFavAmount(String(food.ref));
-  };
-
-  const handleLogFavorite = () => {
-    if (!selectedFood) return;
-    const amount = parseNumInput(favAmount);
-    if (amount <= 0) return;
-    const factor = amount / (selectedFood.ref || 100);
-
-    addMeal({
-      date: selectedDate,
-      time: time || getNowTimeHHMM(),
-      meal: slot,
-      name: selectedFood.name,
-      qty: `${fmtNum(amount)}${selectedFood.unit}`,
-      kcal: Math.round(selectedFood.kcal * factor),
-      p: round1(selectedFood.p * factor),
-      c: round1(selectedFood.c * factor),
-      f: round1(selectedFood.f * factor),
-    });
-    onToast(`Añadido: ${selectedFood.name}`);
-    onClose();
-  };
-
-  const handleBarcodeDetected = async (barcode: string) => {
-    setOffError(null);
-    setOffLoading(true);
-    setPickedOff(null);
-
-    // Check local favorites first by barcode for instant offline match
-    const localMatch = foods.find((item) => item.barcode && item.barcode === barcode.replace(/\D/g, ''));
-    if (localMatch) {
-      setOffLoading(false);
-      setSelectedFood(localMatch);
-      setFavAmount(String(localMatch.ref));
-      setMode('favorites');
-      onToast('Encontrado en tus favoritos');
-      return;
-    }
-
-    try {
-      const product = await fetchProductByBarcode(barcode);
-      if (!product) {
-        setOffError(`No se encontró el código ${barcode} en Open Food Facts.`);
-      } else {
-        setPickedOff(product);
-        setOffGrams(String(product.servingQty || 100));
-      }
-    } catch (err) {
-      setOffError(err instanceof Error ? err.message : 'Error consultando Open Food Facts');
-    } finally {
-      setOffLoading(false);
-    }
-  };
-
-  const handleOffTextSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (offQuery.trim().length < 2) return;
-    setOffError(null);
-    setOffLoading(true);
-    setPickedOff(null);
-    try {
-      const list = await searchProductsByName(offQuery);
-      setOffResults(list);
-      if (list.length === 0) {
-        setOffError('Sin resultados en Open Food Facts.');
-      }
-    } catch (err) {
-      setOffError(err instanceof Error ? err.message : 'Error en la búsqueda');
-    } finally {
-      setOffLoading(false);
-    }
-  };
-
-  const handleLogOffProduct = () => {
-    if (!pickedOff) return;
-    const grams = parseNumInput(offGrams);
-    if (grams <= 0) return;
-    const factor = grams / 100;
-
-    addMeal({
-      date: selectedDate,
-      time: time || getNowTimeHHMM(),
-      meal: slot,
-      name: pickedOff.name,
-      qty: `${fmtNum(grams)}g`,
-      kcal: Math.round(pickedOff.kcal100 * factor),
-      p: round1(pickedOff.p100 * factor),
-      c: round1(pickedOff.c100 * factor),
-      f: round1(pickedOff.f100 * factor),
-    });
-
-    if (saveOffToFav) {
-      const alreadyExists = foods.some(
-        (item) =>
-          (pickedOff.barcode && item.barcode === pickedOff.barcode) ||
-          item.name.toLowerCase() === pickedOff.name.toLowerCase()
-      );
-      if (!alreadyExists) {
-        addFood({
-          name: pickedOff.name,
-          unit: 'g',
-          ref: 100,
-          kcal: pickedOff.kcal100,
-          p: pickedOff.p100,
-          c: pickedOff.c100,
-          f: pickedOff.f100,
-          barcode: pickedOff.barcode,
-        });
-      }
-    }
-
-    onToast(`Añadido: ${pickedOff.name}`);
-    onClose();
-  };
-
   const handleLogRecipe = () => {
     if (!selectedRecipe) return;
     const count = parseNumInput(recipeServings);
@@ -348,6 +310,19 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     onClose();
   };
 
+  const matchPreview = pickedMatch
+    ? (() => {
+        const amt = parseNumInput(pickedAmount);
+        const factor = amt / (pickedMatch.ref || 100);
+        return {
+          kcal: Math.round(pickedMatch.kcal * factor),
+          p: round1(pickedMatch.p * factor),
+          c: round1(pickedMatch.c * factor),
+          f: round1(pickedMatch.f * factor),
+        };
+      })()
+    : null;
+
   const recipePreview = selectedRecipe
     ? (() => {
         const count = parseNumInput(recipeServings);
@@ -356,32 +331,6 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
           p: round1(selectedRecipe.p * count),
           c: round1(selectedRecipe.c * count),
           f: round1(selectedRecipe.f * count),
-        };
-      })()
-    : null;
-
-  const favPreview = selectedFood
-    ? (() => {
-        const amt = parseNumInput(favAmount);
-        const factor = amt / (selectedFood.ref || 100);
-        return {
-          kcal: Math.round(selectedFood.kcal * factor),
-          p: round1(selectedFood.p * factor),
-          c: round1(selectedFood.c * factor),
-          f: round1(selectedFood.f * factor),
-        };
-      })()
-    : null;
-
-  const offPreview = pickedOff
-    ? (() => {
-        const amt = parseNumInput(offGrams);
-        const factor = amt / 100;
-        return {
-          kcal: Math.round(pickedOff.kcal100 * factor),
-          p: round1(pickedOff.p100 * factor),
-          c: round1(pickedOff.c100 * factor),
-          f: round1(pickedOff.f100 * factor),
         };
       })()
     : null;
@@ -409,16 +358,19 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
           <div className="grid grid-cols-4 gap-1 border-b border-slate-800/80 bg-slate-950/60 p-2">
             {(
               [
-                { id: 'manual', label: 'Manual', icon: Utensils },
+                { id: 'search', label: 'Buscar', icon: Search },
                 { id: 'recipes', label: 'Comidas', icon: ChefHat },
-                { id: 'favorites', label: 'Alimentos', icon: Star },
                 { id: 'scanner', label: 'Escáner', icon: ScanBarcode },
+                { id: 'manual', label: 'Manual', icon: Utensils },
               ] as const
             ).map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
-                onClick={() => setMode(id)}
+                onClick={() => {
+                  setMode(id);
+                  if (id !== 'search') setPickedMatch(null);
+                }}
                 className={`flex flex-col sm:flex-row items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-semibold transition ${
                   mode === id
                     ? 'bg-emerald-500 text-slate-950 shadow'
@@ -460,126 +412,147 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-4 py-4 safe-bottom">
-          {/* ---------- MANUAL ---------- */}
-          {mode === 'manual' && (
-            <form onSubmit={handleManualSubmit} className="space-y-3.5">
-              <div className="grid grid-cols-3 gap-2.5">
-                <div className="col-span-2">
-                  <label className="mb-1 block text-xs font-medium text-slate-400">
-                    Alimento o plato *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    autoFocus
-                    placeholder="Ej. Pechuga de pollo"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    className="w-full rounded-xl bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-400">Cantidad</label>
-                  <input
-                    type="text"
-                    placeholder="150g / 1u"
-                    value={qty}
-                    onChange={(e) => setQty(e.target.value)}
-                    className="w-full rounded-xl bg-slate-950 px-3 py-2.5 text-sm text-white placeholder-slate-500 ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-                  />
-                </div>
-              </div>
+          {/* ---------- UNIFIED SEARCH (Favorites + Basic Spanish Foods + OFF) ---------- */}
+          {mode === 'search' && (
+            <div className="space-y-4">
+              {!pickedMatch ? (
+                <FoodSearchPanel
+                  foods={foods}
+                  onSelect={handleSelectUnifiedMatch}
+                  autoFocus
+                  placeholder="Buscar por nombre (ej. pollo, avena, yogur hacendado...)"
+                />
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex items-start gap-3 rounded-2xl bg-slate-950 p-3.5 ring-1 ring-slate-800">
+                    {pickedMatch.imageUrl && (
+                      <img
+                        src={pickedMatch.imageUrl}
+                        alt=""
+                        className="h-14 w-14 shrink-0 rounded-xl object-cover bg-slate-800"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-bold text-white">{pickedMatch.name}</p>
+                      <p className="mt-0.5 text-xs text-slate-400">
+                        Base ({fmtNum(pickedMatch.ref)}
+                        {pickedMatch.unit}): {fmtKcal(pickedMatch.kcal)} kcal · P{' '}
+                        {fmtNum(pickedMatch.p)}g · C {fmtNum(pickedMatch.c)}g · G{' '}
+                        {fmtNum(pickedMatch.f)}g
+                      </p>
+                      {pickedMatch.barcode && (
+                        <p className="mt-0.5 text-[11px] font-mono text-slate-500">
+                          EAN: {pickedMatch.barcode}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPickedMatch(null)}
+                      className="shrink-0 text-xs font-medium text-emerald-400"
+                    >
+                      Cambiar
+                    </button>
+                  </div>
 
-              {/* Macros */}
-              <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-sky-300">Proteína (g)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    inputMode="decimal"
-                    placeholder="0"
-                    value={p}
-                    onChange={(e) => setP(e.target.value)}
-                    className="w-full rounded-xl bg-slate-950 px-3 py-2.5 text-sm text-white ring-1 ring-slate-800 focus:outline-none focus:ring-sky-400"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-amber-300">Carbos (g)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    inputMode="decimal"
-                    placeholder="0"
-                    value={c}
-                    onChange={(e) => setC(e.target.value)}
-                    className="w-full rounded-xl bg-slate-950 px-3 py-2.5 text-sm text-white ring-1 ring-slate-800 focus:outline-none focus:ring-amber-400"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-rose-300">Grasas (g)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    inputMode="decimal"
-                    placeholder="0"
-                    value={f}
-                    onChange={(e) => setF(e.target.value)}
-                    className="w-full rounded-xl bg-slate-950 px-3 py-2.5 text-sm text-white ring-1 ring-slate-800 focus:outline-none focus:ring-rose-400"
-                  />
-                </div>
-              </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-slate-400">
+                      Cantidad ({pickedMatch.unit})
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      inputMode="decimal"
+                      value={pickedAmount}
+                      onChange={(e) => setPickedAmount(e.target.value)}
+                      className="w-full rounded-xl bg-slate-950 px-3.5 py-3 text-lg font-bold text-white ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
+                    />
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {(pickedMatch.unit === 'u'
+                        ? [0.5, 1, 2, 3, 4]
+                        : [30, 50, 100, 150, 200, 250]
+                      ).map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setPickedAmount(String(preset))}
+                          className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                            Number(pickedAmount) === preset
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {preset}
+                          {pickedMatch.unit}
+                        </button>
+                      ))}
+                      {pickedMatch.servingQty && (
+                        <button
+                          type="button"
+                          onClick={() => setPickedAmount(String(pickedMatch.servingQty))}
+                          className="rounded-lg bg-sky-500/20 px-2.5 py-1 text-xs font-semibold text-sky-300 ring-1 ring-sky-500/30"
+                        >
+                          Ración ({pickedMatch.servingQty}g)
+                        </button>
+                      )}
+                    </div>
+                  </div>
 
-              {/* Calories with auto-calc */}
-              <div>
-                <div className="mb-1 flex items-center justify-between">
-                  <label className="text-xs font-medium text-emerald-300">Calorías (kcal)</label>
+                  {matchPreview && (
+                    <div className="grid grid-cols-4 gap-2 rounded-2xl bg-slate-950/90 p-3 text-center ring-1 ring-slate-800">
+                      <div>
+                        <p className="text-[10px] uppercase text-slate-500">Kcal</p>
+                        <p className="text-base font-bold text-emerald-400 tabular-nums">
+                          {fmtKcal(matchPreview.kcal)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] uppercase text-slate-500">Prot</p>
+                        <p className="text-base font-bold text-sky-300 tabular-nums">
+                          {fmtNum(matchPreview.p)}g
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] uppercase text-slate-500">Carbos</p>
+                        <p className="text-base font-bold text-amber-300 tabular-nums">
+                          {fmtNum(matchPreview.c)}g
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] uppercase text-slate-500">Grasas</p>
+                        <p className="text-base font-bold text-rose-300 tabular-nums">
+                          {fmtNum(matchPreview.f)}g
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {pickedMatch.source !== 'favorite' && (
+                    <label className="flex items-center gap-2.5 rounded-xl bg-slate-950/80 px-3.5 py-2.5 ring-1 ring-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={saveMatchToFav}
+                        onChange={(e) => setSaveMatchToFav(e.target.checked)}
+                        className="h-4 w-4 rounded accent-emerald-500"
+                      />
+                      <span className="text-xs text-slate-300">
+                        Guardar también en tus favoritos (<code className="text-slate-400">foods.csv</code>)
+                      </span>
+                    </label>
+                  )}
+
                   <button
                     type="button"
-                    onClick={handleAutoKcal}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400 hover:underline"
+                    onClick={handleLogUnifiedMatch}
+                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 text-sm font-bold text-slate-950 active:scale-[0.98] transition"
                   >
-                    <Calculator className="h-3 w-3" />
-                    Calcular (4P+4C+9G)
+                    <Check className="h-4 w-4" />
+                    Añadir al diario
                   </button>
                 </div>
-                <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  inputMode="numeric"
-                  placeholder="Automático si lo dejas vacío"
-                  value={kcal}
-                  onChange={(e) => setKcal(e.target.value)}
-                  className="w-full rounded-xl bg-slate-950 px-3.5 py-2.5 text-sm font-semibold text-white placeholder-slate-500 ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-                />
-              </div>
-
-              {!editingMeal && (
-                <label className="flex items-center gap-2.5 rounded-xl bg-slate-950/80 px-3.5 py-2.5 ring-1 ring-slate-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={saveAsFavorite}
-                    onChange={(e) => setSaveAsFavorite(e.target.checked)}
-                    className="h-4 w-4 rounded accent-emerald-500"
-                  />
-                  <Bookmark className="h-4 w-4 text-emerald-400" />
-                  <span className="text-xs text-slate-300">
-                    Guardar también en favoritos (<code className="text-slate-400">foods.csv</code>)
-                  </span>
-                </label>
               )}
-
-              <button
-                type="submit"
-                className="w-full rounded-2xl bg-emerald-500 py-3.5 text-sm font-bold text-slate-950 shadow-lg shadow-emerald-500/20 active:scale-[0.98] transition"
-              >
-                {editingMeal ? 'Guardar cambios' : 'Añadir al diario'}
-              </button>
-            </form>
+            </div>
           )}
 
           {/* ---------- COMPOSITE MEALS (RECIPES) ---------- */}
@@ -777,366 +750,153 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
             </div>
           )}
 
-          {/* ---------- FAVORITES ---------- */}
-          {mode === 'favorites' && (
+          {/* ---------- SCANNER ---------- */}
+          {mode === 'scanner' && (
             <div className="space-y-3">
-              {!selectedFood ? (
-                <>
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-                    <input
-                      type="text"
-                      placeholder="Buscar en tus alimentos favoritos..."
-                      value={favQuery}
-                      onChange={(e) => setFavQuery(e.target.value)}
-                      className="w-full rounded-xl bg-slate-950 py-2.5 pl-9 pr-3.5 text-sm text-white placeholder-slate-500 ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-                    />
+              <Suspense
+                fallback={
+                  <div className="flex items-center justify-center gap-2 rounded-2xl bg-slate-950 py-8 text-xs text-slate-400 ring-1 ring-slate-800">
+                    <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                    Cargando escáner...
                   </div>
+                }
+              >
+                <BarcodeScanner onDetected={(code) => void handleBarcodeDetected(code)} />
+              </Suspense>
 
-                  {filteredFoods.length === 0 ? (
-                    <div className="rounded-2xl bg-slate-950/60 p-6 text-center ring-1 ring-slate-800/80">
-                      <p className="text-sm font-medium text-slate-300">
-                        {foods.length === 0
-                          ? 'Aún no tienes alimentos en favoritos.'
-                          : 'Ningún alimento coincide con la búsqueda.'}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500">
-                        Añade alimentos desde la pestaña Alimentos o marca "Guardar en favoritos".
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {filteredFoods.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => handlePickFavorite(item)}
-                          className="flex w-full items-center justify-between rounded-2xl bg-slate-950/80 px-3.5 py-3 text-left ring-1 ring-slate-800 hover:ring-emerald-500/50 active:scale-[0.99] transition"
-                        >
-                          <div className="min-w-0 pr-2">
-                            <p className="truncate text-sm font-semibold text-white">{item.name}</p>
-                            <p className="mt-0.5 text-xs text-slate-400">
-                              Por {fmtNum(item.ref)}
-                              {item.unit} · P {fmtNum(item.p)}g · C {fmtNum(item.c)}g · G{' '}
-                              {fmtNum(item.f)}g
-                            </p>
-                          </div>
-                          <span className="shrink-0 rounded-lg bg-slate-800 px-2.5 py-1 text-xs font-bold text-emerald-400 tabular-nums">
-                            {fmtKcal(item.kcal)} kcal
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="space-y-4">
-                  <div className="flex items-start justify-between rounded-2xl bg-slate-950 p-3.5 ring-1 ring-slate-800">
-                    <div>
-                      <p className="text-sm font-bold text-white">{selectedFood.name}</p>
-                      <p className="text-xs text-slate-400">
-                        Base: {fmtNum(selectedFood.ref)}
-                        {selectedFood.unit} = {fmtKcal(selectedFood.kcal)} kcal
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedFood(null)}
-                      className="text-xs font-medium text-emerald-400"
-                    >
-                      Cambiar
-                    </button>
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                      Cantidad ({selectedFood.unit})
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      inputMode="decimal"
-                      value={favAmount}
-                      onChange={(e) => setFavAmount(e.target.value)}
-                      className="w-full rounded-xl bg-slate-950 px-3.5 py-3 text-lg font-bold text-white ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-                    />
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {(selectedFood.unit === 'u'
-                        ? [0.5, 1, 2, 3, 4]
-                        : [30, 50, 100, 150, 200, 250]
-                      ).map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setFavAmount(String(preset))}
-                          className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                            Number(favAmount) === preset
-                              ? 'bg-emerald-500 text-slate-950'
-                              : 'bg-slate-800 text-slate-300'
-                          }`}
-                        >
-                          {preset}
-                          {selectedFood.unit}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {favPreview && (
-                    <div className="grid grid-cols-4 gap-2 rounded-2xl bg-slate-950/90 p-3 text-center ring-1 ring-slate-800">
-                      <div>
-                        <p className="text-[10px] uppercase text-slate-500">Kcal</p>
-                        <p className="text-base font-bold text-emerald-400 tabular-nums">
-                          {fmtKcal(favPreview.kcal)}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] uppercase text-slate-500">Prot</p>
-                        <p className="text-base font-bold text-sky-300 tabular-nums">
-                          {fmtNum(favPreview.p)}g
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] uppercase text-slate-500">Carbos</p>
-                        <p className="text-base font-bold text-amber-300 tabular-nums">
-                          {fmtNum(favPreview.c)}g
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] uppercase text-slate-500">Grasas</p>
-                        <p className="text-base font-bold text-rose-300 tabular-nums">
-                          {fmtNum(favPreview.f)}g
-                        </p>
-                      </div>
-                    </div>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={handleLogFavorite}
-                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 text-sm font-bold text-slate-950 active:scale-[0.98] transition"
-                  >
-                    <Check className="h-4 w-4" />
-                    Añadir al diario
-                  </button>
+              {scanLoading && (
+                <div className="flex items-center justify-center gap-2 py-3 text-xs text-slate-400">
+                  <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                  Consultando Open Food Facts...
                 </div>
+              )}
+
+              {scanError && (
+                <p className="rounded-xl bg-rose-500/10 px-3 py-2 text-xs text-rose-300 ring-1 ring-rose-500/20">
+                  {scanError}
+                </p>
               )}
             </div>
           )}
 
-          {/* ---------- SCANNER / OPEN FOOD FACTS ---------- */}
-          {mode === 'scanner' && (
-            <div className="space-y-4">
-              {!pickedOff ? (
-                <>
-                  <Suspense
-                    fallback={
-                      <div className="flex items-center justify-center gap-2 rounded-2xl bg-slate-950 py-8 text-xs text-slate-400 ring-1 ring-slate-800">
-                        <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
-                        Cargando escáner...
-                      </div>
-                    }
-                  >
-                    <BarcodeScanner onDetected={(code) => void handleBarcodeDetected(code)} />
-                  </Suspense>
-
-                  <div className="relative flex items-center py-1">
-                    <div className="flex-grow border-t border-slate-800" />
-                    <span className="mx-3 shrink text-[11px] uppercase tracking-wider text-slate-500">
-                      o buscar por nombre
-                    </span>
-                    <div className="flex-grow border-t border-slate-800" />
-                  </div>
-
-                  <form onSubmit={handleOffTextSearch} className="flex gap-2">
-                    <input
-                      type="text"
-                      placeholder="Buscar en Open Food Facts (ej. yogur hacendado)"
-                      value={offQuery}
-                      onChange={(e) => setOffQuery(e.target.value)}
-                      className="flex-1 rounded-xl bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-                    />
-                    <button
-                      type="submit"
-                      disabled={offLoading}
-                      className="rounded-xl bg-slate-800 px-3.5 text-sm font-semibold text-white ring-1 ring-slate-700 active:scale-95"
-                    >
-                      Buscar
-                    </button>
-                  </form>
-
-                  {offLoading && (
-                    <div className="flex items-center justify-center gap-2 py-4 text-xs text-slate-400">
-                      <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
-                      Consultando Open Food Facts...
-                    </div>
-                  )}
-
-                  {offError && (
-                    <p className="rounded-xl bg-rose-500/10 px-3 py-2 text-xs text-rose-300 ring-1 ring-rose-500/20">
-                      {offError}
-                    </p>
-                  )}
-
-                  {offResults.length > 0 && (
-                    <div className="space-y-2">
-                      {offResults.map((prod) => (
-                        <button
-                          key={`${prod.barcode}-${prod.name}`}
-                          type="button"
-                          onClick={() => {
-                            setPickedOff(prod);
-                            setOffGrams(String(prod.servingQty || 100));
-                          }}
-                          className="flex w-full items-center gap-3 rounded-2xl bg-slate-950/90 p-3 text-left ring-1 ring-slate-800 hover:ring-emerald-500/50"
-                        >
-                          {prod.imageUrl ? (
-                            <img
-                              src={prod.imageUrl}
-                              alt=""
-                              className="h-10 w-10 shrink-0 rounded-lg object-cover bg-slate-800"
-                            />
-                          ) : (
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-500">
-                              <ScanBarcode className="h-4 w-4" />
-                            </div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-semibold text-white">{prod.name}</p>
-                            <p className="text-xs text-slate-400">
-                              100g: {prod.kcal100} kcal · P {fmtNum(prod.p100)} · C{' '}
-                              {fmtNum(prod.c100)} · G {fmtNum(prod.f100)}
-                            </p>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="space-y-4">
-                  <div className="flex items-start gap-3 rounded-2xl bg-slate-950 p-3.5 ring-1 ring-slate-800">
-                    {pickedOff.imageUrl && (
-                      <img
-                        src={pickedOff.imageUrl}
-                        alt=""
-                        className="h-14 w-14 shrink-0 rounded-xl object-cover bg-slate-800"
-                      />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-bold text-white">{pickedOff.name}</p>
-                      <p className="mt-0.5 text-xs text-slate-400">
-                        Por 100g: {pickedOff.kcal100} kcal · P {fmtNum(pickedOff.p100)}g · C{' '}
-                        {fmtNum(pickedOff.c100)}g · G {fmtNum(pickedOff.f100)}g
-                      </p>
-                      {pickedOff.barcode && (
-                        <p className="mt-0.5 text-[11px] font-mono text-slate-500">
-                          EAN: {pickedOff.barcode}
-                        </p>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setPickedOff(null)}
-                      className="text-xs font-medium text-emerald-400"
-                    >
-                      Volver
-                    </button>
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                      Cantidad (gramos)
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      inputMode="decimal"
-                      value={offGrams}
-                      onChange={(e) => setOffGrams(e.target.value)}
-                      className="w-full rounded-xl bg-slate-950 px-3.5 py-3 text-lg font-bold text-white ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
-                    />
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {[30, 50, 100, 125, 150, 200].map((g) => (
-                        <button
-                          key={g}
-                          type="button"
-                          onClick={() => setOffGrams(String(g))}
-                          className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                            Number(offGrams) === g
-                              ? 'bg-emerald-500 text-slate-950'
-                              : 'bg-slate-800 text-slate-300'
-                          }`}
-                        >
-                          {g}g
-                        </button>
-                      ))}
-                      {pickedOff.servingQty && (
-                        <button
-                          type="button"
-                          onClick={() => setOffGrams(String(pickedOff.servingQty))}
-                          className="rounded-lg bg-sky-500/20 px-2.5 py-1 text-xs font-semibold text-sky-300 ring-1 ring-sky-500/30"
-                        >
-                          Ración ({pickedOff.servingQty}g)
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {offPreview && (
-                    <div className="grid grid-cols-4 gap-2 rounded-2xl bg-slate-950 p-3 text-center ring-1 ring-slate-800">
-                      <div>
-                        <p className="text-[10px] uppercase text-slate-500">Kcal</p>
-                        <p className="text-base font-bold text-emerald-400 tabular-nums">
-                          {fmtKcal(offPreview.kcal)}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] uppercase text-slate-500">Prot</p>
-                        <p className="text-base font-bold text-sky-300 tabular-nums">
-                          {fmtNum(offPreview.p)}g
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] uppercase text-slate-500">Carbos</p>
-                        <p className="text-base font-bold text-amber-300 tabular-nums">
-                          {fmtNum(offPreview.c)}g
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] uppercase text-slate-500">Grasas</p>
-                        <p className="text-base font-bold text-rose-300 tabular-nums">
-                          {fmtNum(offPreview.f)}g
-                        </p>
-                      </div>
-                    </div>
-                  )}
-
-                  <label className="flex items-center gap-2.5 rounded-xl bg-slate-950/80 px-3.5 py-2.5 ring-1 ring-slate-800 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={saveOffToFav}
-                      onChange={(e) => setSaveOffToFav(e.target.checked)}
-                      className="h-4 w-4 rounded accent-emerald-500"
-                    />
-                    <span className="text-xs text-slate-300">
-                      Guardar producto en favoritos (con código de barras)
-                    </span>
+          {/* ---------- MANUAL ---------- */}
+          {mode === 'manual' && (
+            <form onSubmit={handleManualSubmit} className="space-y-3.5">
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="col-span-2">
+                  <label className="mb-1 block text-xs font-medium text-slate-400">
+                    Alimento o plato *
                   </label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    placeholder="Ej. Pechuga de pollo"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="w-full rounded-xl bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-400">Cantidad</label>
+                  <input
+                    type="text"
+                    placeholder="150g / 1u"
+                    value={qty}
+                    onChange={(e) => setQty(e.target.value)}
+                    className="w-full rounded-xl bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
 
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-sky-300">Proteína (g)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    inputMode="decimal"
+                    placeholder="0"
+                    value={p}
+                    onChange={(e) => setP(e.target.value)}
+                    className="w-full rounded-xl bg-slate-950 px-3 py-2.5 text-sm text-white ring-1 ring-slate-800 focus:outline-none focus:ring-sky-400"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-amber-300">Carbos (g)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    inputMode="decimal"
+                    placeholder="0"
+                    value={c}
+                    onChange={(e) => setC(e.target.value)}
+                    className="w-full rounded-xl bg-slate-950 px-3 py-2.5 text-sm text-white ring-1 ring-slate-800 focus:outline-none focus:ring-amber-400"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-rose-300">Grasas (g)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    inputMode="decimal"
+                    placeholder="0"
+                    value={f}
+                    onChange={(e) => setF(e.target.value)}
+                    className="w-full rounded-xl bg-slate-950 px-3 py-2.5 text-sm text-white ring-1 ring-slate-800 focus:outline-none focus:ring-rose-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="text-xs font-medium text-emerald-300">Calorías (kcal)</label>
                   <button
                     type="button"
-                    onClick={handleLogOffProduct}
-                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 py-3.5 text-sm font-bold text-slate-950 active:scale-[0.98] transition"
+                    onClick={handleAutoKcal}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400 hover:underline"
                   >
-                    <Check className="h-4 w-4" />
-                    Añadir al diario
+                    <Calculator className="h-3 w-3" />
+                    Calcular (4P+4C+9G)
                   </button>
                 </div>
+                <input
+                  type="number"
+                  step="1"
+                  min="0"
+                  inputMode="numeric"
+                  placeholder="Automático si lo dejas vacío"
+                  value={kcal}
+                  onChange={(e) => setKcal(e.target.value)}
+                  className="w-full rounded-xl bg-slate-950 px-3.5 py-2.5 text-sm font-semibold text-white placeholder-slate-500 ring-1 ring-slate-800 focus:outline-none focus:ring-emerald-500"
+                />
+              </div>
+
+              {!editingMeal && (
+                <label className="flex items-center gap-2.5 rounded-xl bg-slate-950/80 px-3.5 py-2.5 ring-1 ring-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={saveAsFavorite}
+                    onChange={(e) => setSaveAsFavorite(e.target.checked)}
+                    className="h-4 w-4 rounded accent-emerald-500"
+                  />
+                  <Bookmark className="h-4 w-4 text-emerald-400" />
+                  <span className="text-xs text-slate-300">
+                    Guardar también en favoritos (<code className="text-slate-400">foods.csv</code>)
+                  </span>
+                </label>
               )}
-            </div>
+
+              <button
+                type="submit"
+                className="w-full rounded-2xl bg-emerald-500 py-3.5 text-sm font-bold text-slate-950 shadow-lg shadow-emerald-500/20 active:scale-[0.98] transition"
+              >
+                {editingMeal ? 'Guardar cambios' : 'Añadir al diario'}
+              </button>
+            </form>
           )}
         </div>
       </div>

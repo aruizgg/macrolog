@@ -7,7 +7,7 @@ import { TodayView } from './components/TodayView';
 import { FoodsView } from './components/FoodsView';
 import { ProgressView } from './components/ProgressView';
 import { SettingsView } from './components/SettingsView';
-import { AddMealSheet } from './components/AddMealSheet';
+import { AddMealSheet, AddMealSheetMode } from './components/AddMealSheet';
 
 type TabId = 'today' | 'foods' | 'progress' | 'settings';
 
@@ -17,7 +17,7 @@ const AppShell: React.FC = () => {
   const [tab, setTab] = useState<TabId>('today');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetSlot, setSheetSlot] = useState<MealSlot | undefined>(undefined);
-  const [sheetMode, setSheetMode] = useState<'manual' | 'recipes' | 'favorites' | 'scanner'>('manual');
+  const [sheetMode, setSheetMode] = useState<AddMealSheetMode>('search');
   const [editingMeal, setEditingMeal] = useState<MealEntry | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -31,10 +31,7 @@ const AppShell: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  const openQuickAdd = (
-    slot?: MealSlot,
-    mode: 'manual' | 'recipes' | 'favorites' | 'scanner' = 'manual'
-  ) => {
+  const openQuickAdd = (slot?: MealSlot, mode: AddMealSheetMode = 'search') => {
     setEditingMeal(null);
     setSheetSlot(slot);
     setSheetMode(mode);
@@ -82,7 +79,7 @@ const AppShell: React.FC = () => {
       <main className="flex-1 px-4 pt-4 pb-nav">
         {tab === 'today' && (
           <TodayView
-            onAddForSlot={(slot) => openQuickAdd(slot, 'manual')}
+            onAddForSlot={(slot) => openQuickAdd(slot, 'search')}
             onEditMeal={openEditMeal}
             onToast={showToast}
           />
@@ -130,7 +127,7 @@ const AppShell: React.FC = () => {
           <div className="flex justify-center">
             <button
               type="button"
-              onClick={() => openQuickAdd(undefined, 'manual')}
+              onClick={() => openQuickAdd(undefined, 'search')}
               className="-mt-6 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30 ring-4 ring-slate-950 active:scale-95 transition"
               aria-label="Añadir comida"
             >

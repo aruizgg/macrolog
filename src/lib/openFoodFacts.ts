@@ -14,7 +14,7 @@ interface OffRawProduct {
   code?: string;
   product_name?: string;
   product_name_es?: string;
-  brands?: string;
+  brands?: string | string[];
   serving_size?: string;
   serving_quantity?: number | string;
   image_front_small_url?: string;
@@ -43,7 +43,13 @@ function parseOffProduct(barcode: string, p: OffRawProduct): OpenFoodFactsProduc
     kcal100 = p100 * 4 + c100 * 4 + f100 * 9;
   }
 
-  const brand = (p.brands || '').split(',')[0]?.trim();
+  // Skip products with zero nutrition info in search results
+  if (kcal100 <= 0 && p100 <= 0 && c100 <= 0 && f100 <= 0) {
+    return null;
+  }
+
+  const brandRaw = Array.isArray(p.brands) ? p.brands[0] || '' : p.brands || '';
+  const brand = brandRaw.split(',')[0]?.trim();
   const servingQtyNum = Number(p.serving_quantity);
 
   return {
@@ -79,23 +85,63 @@ export async function fetchProductByBarcode(barcode: string): Promise<OpenFoodFa
   return parseOffProduct(clean, data.product);
 }
 
-export async function searchProductsByName(query: string): Promise<OpenFoodFactsProduct[]> {
+/**
+ * Fast product search using Open Food Facts Search-a-licious API (with Spain boost),
+ * falling back to es.openfoodfacts.org legacy search if unavailable.
+ */
+export async function searchProductsByName(
+  query: string,
+  signal?: AbortSignal
+): Promise<OpenFoodFactsProduct[]> {
   const q = query.trim();
   if (q.length < 2) return [];
 
+  const fields =
+    'code,product_name,product_name_es,brands,serving_size,serving_quantity,nutriments,image_front_small_url';
+
+  // 1. Try fast Search-a-licious API first
+  try {
+    const fastParams = new URLSearchParams({
+      q,
+      langs: 'es',
+      page_size: '14',
+      fields,
+    });
+    const fastUrl = `https://search.openfoodfacts.org/search?${fastParams.toString()}`;
+    const fastRes = await fetch(fastUrl, { signal });
+    if (fastRes.ok) {
+      const data = (await fastRes.json()) as { hits?: OffRawProduct[] };
+      if (Array.isArray(data.hits) && data.hits.length > 0) {
+        const parsed: OpenFoodFactsProduct[] = [];
+        const seen = new Set<string>();
+        for (const raw of data.hits) {
+          const item = parseOffProduct(raw.code || '', raw);
+          if (item && !seen.has(item.barcode || item.name)) {
+            seen.add(item.barcode || item.name);
+            parsed.push(item);
+          }
+        }
+        if (parsed.length > 0) return parsed;
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    // Fallback to legacy endpoint below
+  }
+
+  // 2. Fallback to es.openfoodfacts.org
   const params = new URLSearchParams({
     search_terms: q,
     search_simple: '1',
     action: 'process',
     json: '1',
-    page_size: '12',
+    page_size: '14',
     lc: 'es',
-    fields:
-      'code,product_name,product_name_es,brands,serving_size,serving_quantity,nutriments,image_front_small_url',
+    fields,
   });
 
   const url = `https://es.openfoodfacts.org/cgi/search.pl?${params.toString()}`;
-  const res = await fetch(url);
+  const res = await fetch(url, { signal });
   if (!res.ok) {
     throw new Error(`Error buscando en Open Food Facts (${res.status})`);
   }
@@ -104,9 +150,13 @@ export async function searchProductsByName(query: string): Promise<OpenFoodFacts
   if (!Array.isArray(data.products)) return [];
 
   const results: OpenFoodFactsProduct[] = [];
+  const seen = new Set<string>();
   for (const raw of data.products) {
     const parsed = parseOffProduct(raw.code || '', raw);
-    if (parsed) results.push(parsed);
+    if (parsed && !seen.has(parsed.barcode || parsed.name)) {
+      seen.add(parsed.barcode || parsed.name);
+      results.push(parsed);
+    }
   }
   return results;
 }

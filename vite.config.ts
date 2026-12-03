@@ -51,12 +51,12 @@ export default defineConfig(({ mode }) => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
           runtimeCaching: [
             {
-              urlPattern: /^https:\/\/world\.openfoodfacts\.org\/api\//,
+              urlPattern: /^https:\/\/(world|es|search)\.openfoodfacts\.org\//,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'openfoodfacts-cache',
                 expiration: {
-                  maxEntries: 100,
+                  maxEntries: 150,
                   maxAgeSeconds: 60 * 60 * 24 * 7,
                 },
               },

@@ -484,7 +484,6 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
               onSelectRecipe={(r) => selectRecipeForLogging(r, 1)}
               onOpenScanner={() => setMode('scanner')}
               onOpenManual={() => setMode('manual')}
-              autoFocus
             />
           )}
 
